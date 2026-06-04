@@ -1,0 +1,144 @@
+rules:
+  - id: SEC001
+    name: "Open security group — all traffic"
+    resource: aws_security_group
+    severity: CRITICAL
+    attribute: ingress
+    check: "open_cidr_all_ports"
+    message: "Security group allows all inbound traffic on all ports. Restrict to required ports only."
+    cis: "4.1"
+
+  - id: SEC002
+    name: "SSH open to internet"
+    resource: aws_security_group
+    severity: HIGH
+    attribute: ingress
+    check: "open_port_22"
+    message: "Port 22 (SSH) is open to the internet. Use SSM Session Manager or restrict to known IPs."
+    cis: "4.2"
+
+  - id: SEC003
+    name: "RDP open to internet"
+    resource: aws_security_group
+    severity: HIGH
+    attribute: ingress
+    check: "open_port_3389"
+    message: "Port 3389 (RDP) is open to the internet. Restrict to known IPs."
+    cis: "4.3"
+
+  - id: SEC004
+    name: "S3 bucket publicly readable"
+    resource: aws_s3_bucket
+    severity: CRITICAL
+    attribute: acl
+    check: "public_acl"
+    message: "S3 bucket has a public ACL. Enable Block Public Access unless intentional."
+    cis: "2.1.2"
+
+  - id: SEC005
+    name: "EBS volume not encrypted"
+    resource: aws_ebs_volume
+    severity: HIGH
+    attribute: encrypted
+    check: "not_true"
+    message: "EBS volume is not encrypted at rest. Enable encryption."
+    cis: "2.2.1"
+
+  - id: SEC006
+    name: "RDS not encrypted"
+    resource: aws_db_instance
+    severity: HIGH
+    attribute: storage_encrypted
+    check: "not_true"
+    message: "RDS instance storage is not encrypted at rest."
+    cis: "2.3.1"
+
+  - id: SEC007
+    name: "RDS publicly accessible"
+    resource: aws_db_instance
+    severity: CRITICAL
+    attribute: publicly_accessible
+    check: "is_true"
+    message: "RDS instance is publicly accessible from the internet. Set publicly_accessible = false."
+    cis: "2.3.2"
+
+  - id: SEC008
+    name: "RDS deletion protection disabled"
+    resource: aws_db_instance
+    severity: MEDIUM
+    attribute: deletion_protection
+    check: "not_true"
+    message: "RDS deletion protection is off. Enable to prevent accidental deletion."
+    cis: null
+
+  - id: SEC009
+    name: "DynamoDB PITR disabled"
+    resource: aws_dynamodb_table
+    severity: MEDIUM
+    attribute: point_in_time_recovery
+    check: "pitr_disabled"
+    message: "DynamoDB point-in-time recovery is disabled. Enable for production tables."
+    cis: null
+
+  - id: SEC010
+    name: "Unattached Elastic IP"
+    resource: aws_eip
+    severity: LOW
+    attribute: instance
+    check: "eip_unattached"
+    message: "Elastic IP is not attached to any resource — incurring charges ($3.65/month)."
+    cis: null
+
+  - id: SEC011
+    name: "CloudFront without HTTPS"
+    resource: aws_cloudfront_distribution
+    severity: MEDIUM
+    attribute: default_cache_behavior
+    check: "cloudfront_no_https"
+    message: "CloudFront distribution allows HTTP. Set viewer_protocol_policy to redirect-to-https."
+    cis: null
+
+  - id: SEC012
+    name: "EFS not encrypted"
+    resource: aws_efs_file_system
+    severity: HIGH
+    attribute: encrypted
+    check: "not_true"
+    message: "EFS file system is not encrypted at rest."
+    cis: null
+
+  - id: SEC013
+    name: "Aurora deletion protection disabled"
+    resource: aws_rds_cluster
+    severity: MEDIUM
+    attribute: deletion_protection
+    check: "not_true"
+    message: "Aurora cluster deletion protection is off. Enable to prevent accidental deletion."
+    cis: null
+
+  - id: SEC014
+    name: "NAT Gateway single AZ"
+    resource: aws_nat_gateway
+    severity: MEDIUM
+    attribute: null
+    check: "single_nat_gateway"
+    message: "Only one NAT Gateway detected. Consider one per AZ for production availability."
+    cis: null
+
+  - id: SEC015
+    name: "KMS key auto-rotation disabled"
+    resource: aws_kms_key
+    severity: MEDIUM
+    attribute: enable_key_rotation
+    check: "not_true"
+    message: "KMS key auto-rotation is disabled. Enable for security best practice."
+    cis: "3.7"
+
+  - id: SEC016
+    name: "CloudWatch log group no retention"
+    resource: aws_cloudwatch_log_group
+    severity: LOW
+    attribute: retention_in_days
+    check: "no_retention"
+    message: "CloudWatch log group has no retention policy — logs kept forever, increasing cost."
+    cis: null

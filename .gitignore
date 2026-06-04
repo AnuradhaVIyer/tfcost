@@ -1,0 +1,81 @@
+# =======================================================================
+# Python Core & Bytecode
+# =======================================================================
+__pycache__/
+*.py[cod]
+*$py.class
+
+# =======================================================================
+# Virtual Environments (Never commit your local env!)
+# =======================================================================
+.venv/
+venv/
+ENV/
+env/
+# For pipenv/poetry if you prefer not to commit their specific tracking
+.venv
+bin/
+lib/
+include/
+
+# =======================================================================
+# Distribution / Packaging (For when you build your CLI tool)
+# =======================================================================
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# =======================================================================
+# CLI Specific & Local Configuration
+# =======================================================================
+# Ignore local environment variables (where you might keep API keys/tokens)
+.env
+.env.local
+.env.*.local
+
+# Ignore local configuration files your CLI might generate during development
+.config/
+config.json
+*.local.toml
+
+# =======================================================================
+# Testing, QA, and Linting
+# =======================================================================
+.htmlcov/
+.tox/
+.nosetests/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.black/
+htmlcov/
+coverage.xml
+*.cover
+*.py,cover
+.coverage
+.coverage.*
+
+# =======================================================================
+# IDEs and OS-specific files
+# =======================================================================
+.vscode/
+.idea/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.swp
+.DS_Store
+Thumbs.db
