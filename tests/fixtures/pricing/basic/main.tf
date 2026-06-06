@@ -12,5 +12,5 @@ resource "aws_db_instance" "mysql" {
 
 resource "aws_eks_cluster" "main" {
   name    = "example"
-  version = "1.30"
+  version = "1.31"
 }
