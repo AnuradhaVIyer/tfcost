@@ -7,7 +7,7 @@ import typer
 from rich.console import Console
 
 from tfcost import __version__
-from tfcost.licence.gate import LicenceError, current_tier, max_resources, require
+from tfcost.licence.gate import LicenceError, current_tier, features, max_resources, require
 
 app     = typer.Typer(help="Terraform cost estimator, security scanner and compliance checker.")
 console = Console()
@@ -21,13 +21,14 @@ def analyse(
     path: Path = typer.Argument(Path("."), help="Directory containing .tf files"),
     cloud: str = typer.Option("aws", help="Cloud provider: aws | azure | gcp"),
     output: str = typer.Option("terminal", "--output", "-o",
-                               help="Output format: terminal | json"),
+                               help="Output format: terminal | json | html"),
     export: Optional[str] = typer.Option(None, "--export", "-e",
                                          help="Export format: html | pdf  (paid)"),
     discount: Optional[float] = typer.Option(None, "--discount",
                                              help="Apply enterprise discount % e.g. 25"),
     pretty: bool = typer.Option(False, "--pretty", help="Pretty-print JSON output"),
     no_savings: bool = typer.Option(False, "--no-savings", help="Skip RI savings table"),
+    detailed: bool = typer.Option(False, "--detailed", help="Show detailed line items, savings, suggestions, and assumptions"),
     env: Optional[str] = typer.Option(None, "--env",
                                       help="Environment label e.g. production, staging"),
 ) -> None:
@@ -44,6 +45,9 @@ def analyse(
         except LicenceError as e:
             err.print(f"[red]✗ {e}[/red]")
             raise typer.Exit(1)
+
+    if output == "html":
+        export = "html"
 
     if export:
         try:
@@ -68,7 +72,7 @@ def analyse(
     resources = build_resource_map(parsed)
 
     # Detect environment
-    environment = env or _detect_env(parsed, path)
+    environment = env if env else _detect_env(parsed, path)
 
     if not resources:
         err.print("[yellow]  No supported resources found.[/yellow]")
@@ -108,8 +112,19 @@ def analyse(
 
     # Render
     path_str = str(path)
+    show_compliance = bool(features().get("compliance"))
 
-    if output == "json" or not __import__("sys").stdout.isatty():
+    if output == "html":
+        from tfcost.output.html_renderer import render as html_render
+        out_path = html_render(
+            path_str, resources, results, findings, suggestions,
+            show_savings=not no_savings,
+            show_compliance=show_compliance,
+            detailed=detailed,
+            environment=environment,
+        )
+        console.print(f"[green]✓ HTML report saved to {out_path}[/green]")
+    elif output == "json" or not __import__("sys").stdout.isatty():
         from tfcost.output import json_renderer
         print(json_renderer.render(
             path_str, resources, results, findings, suggestions, pretty,
@@ -120,12 +135,19 @@ def analyse(
         terminal.render(
             path_str, resources, results, findings, suggestions,
             show_savings=not no_savings,
+            show_compliance=show_compliance,
+            detailed=detailed,
             environment=environment,
         )
 
     # Export
-    if export == "html":
-        _export_html(path_str, resources, results, findings, suggestions)
+    if export == "html" and output != "html":
+        _export_html(
+            path_str, resources, results, findings, suggestions,
+            show_compliance=show_compliance,
+            detailed=detailed,
+            environment=environment,
+        )
     elif export == "pdf":
         _export_pdf(path_str, resources, results, findings, suggestions)
 
@@ -262,7 +284,7 @@ def _detect_env(parsed: dict, path: Path) -> str:
     for key in ("environment", "env", "stage", "workspace"):
         val = var_values.get(key)
         if val and isinstance(val, str):
-            return val
+            return val.strip('"').strip("'")
 
     # Scan path parts for environment hints
     env_hints = {"prod", "production", "staging", "stage",
@@ -276,11 +298,20 @@ def _detect_env(parsed: dict, path: Path) -> str:
 
 # ── Export helpers ─────────────────────────────────────────────────────────
 
-def _export_html(path_str, resources, results, findings, suggestions) -> None:
+def _export_html(
+    path_str, resources, results, findings, suggestions,
+    show_compliance: bool = True,
+    detailed: bool = False,
+    environment: str = "unknown",
+) -> None:
     from tfcost.output.html_renderer import render as html_render
-    out_path = Path("tfcost-report.html")
-    html     = html_render(path_str, resources, results, findings, suggestions)
-    out_path.write_text(html)
+    out_path = html_render(
+        path_str, resources, results, findings, suggestions,
+        show_compliance=show_compliance,
+        detailed=detailed,
+        environment=environment,
+        output_dir=Path("."),
+    )
     console.print(f"[green]✓ HTML report saved to {out_path}[/green]")
 
 
@@ -288,7 +319,11 @@ def _export_pdf(path_str, resources, results, findings, suggestions) -> None:
     from tfcost.output.html_renderer import render as html_render
     from tfcost.output.pdf_renderer import render as pdf_render
     out_path = Path("tfcost-report.pdf")
-    html     = html_render(path_str, resources, results, findings, suggestions)
+    html_path = html_render(
+        path_str, resources, results, findings, suggestions,
+        output_dir=Path("."),
+    )
+    html = html_path.read_text(encoding="utf-8")
     pdf_render(html, out_path)
     console.print(f"[green]✓ PDF report saved to {out_path}[/green]")
 

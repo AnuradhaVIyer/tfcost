@@ -8,7 +8,7 @@ from tfcost.pricing.aws.network import (
     ALBPricer, CloudFrontPricer, EIPPricer,
     NATGatewayPricer, Route53Pricer, VPNPricer,
 )
-from tfcost.pricing.aws.storage import EBSPricer, EFSPricer, S3Pricer
+from tfcost.pricing.aws.storage import EBSPricer, ECRPricer, EFSPricer, S3Pricer
 from tfcost.pricing.base import PriceResult, PricingProvider
 
 _PRICERS: dict[str, PricingProvider] = {
@@ -23,6 +23,7 @@ _PRICERS: dict[str, PricingProvider] = {
     "aws_s3_bucket":                     S3Pricer(),
     "aws_ebs_volume":                    EBSPricer(),
     "aws_efs_file_system":               EFSPricer(),
+    "aws_ecr_repository":                ECRPricer(),
     "aws_nat_gateway":                   NATGatewayPricer(),
     "aws_eip":                           EIPPricer(),
     "aws_cloudfront_distribution":       CloudFrontPricer(),
@@ -52,11 +53,21 @@ _PRICERS["aws_security_group"]      = _FreePricer()
 _PRICERS["aws_security_group_rule"] = _FreePricer()
 _PRICERS["aws_vpc_security_group_ingress_rule"] = _FreePricer()
 _PRICERS["aws_vpc_security_group_egress_rule"]  = _FreePricer()
+_PRICERS["aws_route53_record"] = _FreePricer()
+_PRICERS["aws_acm_certificate"] = _FreePricer()
+_PRICERS["aws_acm_certificate_validation"] = _FreePricer()
 
 
 def price_resource(resource: Resource) -> PriceResult:
     """Route a resource to its pricer. Returns unsupported result if no pricer found."""
     pricer = _PRICERS.get(resource.type)
     if pricer is None:
-        return PricingProvider()._unsupported(resource)
+        return PriceResult(
+            resource_id=resource.id,
+            monthly_cost=Decimal("0"),
+            annual_cost=Decimal("0"),
+            region=resource.region,
+            unsupported=True,
+            assumptions=[f"{resource.type} pricing not yet supported"],
+        )
     return pricer.price(resource)

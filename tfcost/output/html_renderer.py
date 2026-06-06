@@ -8,6 +8,8 @@ import webbrowser
 from decimal import Decimal
 from pathlib import Path
 
+from tfcost.compliance import COMPLIANCE_CHECKS
+from tfcost.config import COPYRIGHT, DISCLAIMER
 from tfcost.parser.resource_map import Resource
 from tfcost.pricing.base import PriceResult
 from tfcost.savings.reserved import get_savings_options
@@ -20,6 +22,9 @@ _FREE_RESOURCE_TYPES: set[str] = {
     "aws_security_group_rule",
     "aws_vpc_security_group_ingress_rule",
     "aws_vpc_security_group_egress_rule",
+    "aws_route53_record",
+    "aws_acm_certificate",
+    "aws_acm_certificate_validation",
 }
 
 _SEVERITY_COLOUR = {
@@ -46,6 +51,8 @@ def render(
     findings: list[Finding],
     suggestions: list[Suggestion],
     show_savings: bool = True,
+    show_compliance: bool = True,
+    detailed: bool = False,
     environment: str | None = None,
     output_dir: Path | None = None,
     serve: bool = False,
@@ -55,17 +62,16 @@ def render(
     Render the full analysis report as a self-contained HTML file.
     Returns the path to the written file.
     """
-    from tfcost.output.rich import _detect_environment, _size_label
-
-    env = environment or _detect_environment(resources) or "unknown"
+    env = environment or "unknown"
     resource_map = {r.id: r for r in resources}
 
     html = _build_html(path, env, resources, resource_map, results,
-                       findings, suggestions, show_savings)
+                       findings, suggestions, show_savings, show_compliance, detailed)
 
     # Resolve output dir
     if output_dir is None:
-        output_dir = Path(path).resolve().parent / "reports"
+        input_path = Path(path).resolve()
+        output_dir = (input_path if input_path.is_dir() else input_path.parent) / "reports"
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -90,9 +96,9 @@ def _build_html(
     findings: list[Finding],
     suggestions: list[Suggestion],
     show_savings: bool,
+    show_compliance: bool,
+    detailed: bool,
 ) -> str:
-    from tfcost.output.rich import _size_label
-
     supported = {
         k: v for k, v in results.items()
         if not v.unsupported
@@ -116,31 +122,26 @@ def _build_html(
     cost_rows = ""
     for rid, result in sorted(supported.items()):
         resource = resource_map[rid]
-        size     = _size_label(resource)
+        config   = _configuration_label(resource)
         cost_rows += f"""
         <tr>
           <td class="resource-id">{_esc(rid)}</td>
-          <td class="dim">{_esc(size)}</td>
+          <td class="dim">{_esc(config)}</td>
           <td class="dim">{_esc(result.region)}</td>
           <td class="dim">{_esc(result.pricing_model)}</td>
           <td class="num">${result.monthly_cost:,.2f}</td>
           <td class="num">${result.annual_cost:,.2f}</td>
         </tr>"""
 
-    free_resources  = [k for k, v in results.items()
-                       if not v.unsupported and resource_map.get(k)
-                       and resource_map[k].type in _FREE_RESOURCE_TYPES]
     unsupported_ids = [k for k, v in results.items() if v.unsupported]
 
     free_note = ""
-    if free_resources:
-        free_note += f'<p class="note">ℹ {len(free_resources)} free resource(s) hidden: {", ".join(free_resources)}</p>'
     if unsupported_ids:
         free_note += f'<p class="note warn">⚠ {len(unsupported_ids)} resource(s) not yet priced: {", ".join(unsupported_ids)}</p>'
 
     # ── Savings rows ───────────────────────────────────────────────────────
     savings_section = ""
-    if show_savings:
+    if detailed and show_savings:
         savings_rows = ""
         for resource in resources:
             result = results.get(resource.id)
@@ -224,9 +225,15 @@ def _build_html(
         <p class="ok">✓ No security findings.</p>
       </section>"""
 
+    # ── Compliance ─────────────────────────────────────────────────────────
+    compliance_section = (
+        _build_compliance_section(findings, resources, failures_only=not detailed)
+        if show_compliance else ""
+    )
+
     # ── Suggestions ────────────────────────────────────────────────────────
     suggestions_section = ""
-    if suggestions:
+    if detailed and suggestions:
         sug_rows = ""
         for s in suggestions:
             col    = _PRIORITY_COLOUR.get(s.priority, "#94a3b8")
@@ -254,10 +261,16 @@ def _build_html(
       </section>"""
 
     # ── Assumptions ────────────────────────────────────────────────────────
-    all_assumptions = [a for r in results.values() for a in r.assumptions]
+    assumptions_by_text: dict[str, list[str]] = {}
+    for rid, result in results.items():
+        for assumption in result.assumptions:
+            assumptions_by_text.setdefault(assumption, []).append(rid)
     assumptions_section = ""
-    if all_assumptions:
-        items = "".join(f"<li>{_esc(a)}</li>" for a in all_assumptions)
+    if detailed and assumptions_by_text:
+        items = "".join(
+            f"<li><span class=\"resource-id\">{_esc(', '.join(resource_ids))}</span>: {_esc(assumption)}</li>"
+            for assumption, resource_ids in assumptions_by_text.items()
+        )
         assumptions_section = f"""
       <section>
         <h2>📋 Assumptions Made</h2>
@@ -432,6 +445,19 @@ def _build_html(
     }}
     .dim {{ color: var(--dim); }}
     .saving {{ color: var(--green); font-family: var(--mono); font-weight: 600; }}
+    .status {{
+      display: inline-block;
+      min-width: 48px;
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 600;
+      text-align: center;
+      padding: 2px 8px;
+      border-radius: 3px;
+      color: #fff;
+    }}
+    .status.pass {{ background: var(--green); }}
+    .status.fail {{ background: #ef4444; }}
 
     /* Footer total row */
     .total-row td {{
@@ -528,7 +554,7 @@ def _build_html(
   <div class="card">
     <div class="card-label">Resources Priced</div>
     <div class="card-value">{len(supported)}</div>
-    <div class="card-sub">{len(free_resources)} free hidden</div>
+    <div class="card-sub">billable resources</div>
   </div>
   <div class="card">
     <div class="card-label">Security Findings</div>
@@ -548,7 +574,7 @@ def _build_html(
     <div class="table-wrap">
       <table>
         <thead><tr>
-          <th>Resource</th><th>Size</th><th>Region</th>
+          <th>Resource</th><th>Configuration</th><th>Region</th>
           <th>Model</th><th>Monthly</th><th>Annual</th>
         </tr></thead>
         <tbody>
@@ -566,17 +592,196 @@ def _build_html(
 
   {savings_section}
   {findings_section}
+  {compliance_section}
   {suggestions_section}
   {assumptions_section}
 </main>
 
 <footer>
-  Estimates based on public on-demand rates · Enterprise discounts, Reserved Instances,
-  and Savings Plans not included in base estimate · Generated by tfcost
+  {_esc(DISCLAIMER)} · Generated by tfcost<br>
+  {_esc(COPYRIGHT)}
 </footer>
 
 </body>
 </html>"""
+
+
+def _build_compliance_section(
+    findings: list[Finding],
+    resources: list[Resource],
+    failures_only: bool = False,
+) -> str:
+    fired_rules = {f.rule_id for f in findings if not f.suppressed}
+    present_types = {r.type for r in resources}
+
+    rows = ""
+    for framework, control, rtype, rule_id in COMPLIANCE_CHECKS:
+        if rtype not in present_types:
+            continue
+
+        failed = bool(rule_id and rule_id in fired_rules)
+        if failures_only and not failed:
+            continue
+
+        if failed:
+            status = '<span class="status fail">FAIL</span>'
+            note = f"See {rule_id} in Security Findings"
+        else:
+            status = '<span class="status pass">PASS</span>'
+            note = "No violation detected in Terraform files"
+
+        rows += f"""
+            <tr>
+              <td class="dim">{_esc(framework)}</td>
+              <td>{_esc(control)}</td>
+              <td>{status}</td>
+              <td class="dim">{_esc(note)}</td>
+            </tr>"""
+
+    if not rows:
+        return """
+      <section>
+        <h2>Compliance Summary</h2>
+        <p class="note">No applicable compliance checks for resources in this file.</p>
+      </section>"""
+
+    if failures_only and not rows:
+        return """
+      <section>
+        <h2>Compliance Failures</h2>
+        <p class="ok">No failed compliance controls detected.</p>
+      </section>"""
+
+    heading = "Compliance Failures" if failures_only else "Compliance Summary"
+    note = "" if failures_only else '<p class="note">PASS = no violation found in Terraform. Runtime config may differ.</p>'
+    return f"""
+      <section>
+        <h2>{heading}</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr>
+              <th>Framework</th><th>Control</th><th>Status</th><th>Note</th>
+            </tr></thead>
+            <tbody>{rows}</tbody>
+          </table>
+        </div>
+        {note}
+      </section>"""
+
+
+def _configuration_label(resource: Resource) -> str:
+    """Return a compact, human-readable resource configuration label."""
+    attrs = resource.attributes
+
+    if resource.type in ("aws_instance", "aws_eks_node_group", "aws_autoscaling_group"):
+        instance_type = _first_label(attrs.get("instance_types")) or _clean_label(attrs.get("instance_type"))
+        count = _node_count(attrs)
+        if instance_type and count:
+            return f"{instance_type} x {count}"
+        if instance_type:
+            return instance_type
+
+    if resource.type == "aws_eks_cluster":
+        version = _clean_label(attrs.get("version") or attrs.get("cluster_version"))
+        return f"control plane v{version}" if version else "control plane"
+
+    if resource.type == "aws_db_instance":
+        instance_class = _clean_label(attrs.get("instance_class"))
+        engine = _clean_label(attrs.get("engine"))
+        storage = _clean_label(attrs.get("allocated_storage"))
+        storage_type = _clean_label(attrs.get("storage_type"))
+        parts = []
+        if instance_class and engine:
+            parts.append(f"{engine} {instance_class}")
+        else:
+            parts.append(instance_class or engine or "RDS instance")
+        if storage and storage_type:
+            parts.append(f"{storage} GB {storage_type}")
+        elif storage:
+            parts.append(f"{storage} GB storage")
+        return ", ".join(parts)
+
+    if resource.type == "aws_ecr_repository":
+        count = _count_from_meta(attrs)
+        if count and count > 1:
+            return f"{count} repositories, 10 GB/repo assumed"
+        return "1 repository, 10 GB assumed"
+
+    if resource.type == "aws_s3_bucket":
+        return "100 GB Standard, request assumptions"
+
+    if resource.type == "aws_ebs_volume":
+        size = _clean_label(attrs.get("size"))
+        volume_type = _clean_label(attrs.get("type"))
+        if size and volume_type:
+            return f"{volume_type} / {size} GB"
+        return f"{size} GB" if size else volume_type or "EBS volume"
+
+    if resource.type == "aws_efs_file_system":
+        return "EFS file system"
+
+    if resource.type == "aws_lambda_function":
+        runtime = _clean_label(attrs.get("runtime"))
+        memory = _clean_label(attrs.get("memory_size"))
+        if runtime and memory:
+            return f"{runtime} / {memory} MB"
+        return runtime or "Lambda function"
+
+    if resource.type in ("aws_lb", "aws_alb"):
+        return _clean_label(attrs.get("load_balancer_type")) or "load balancer"
+
+    if resource.type == "aws_nat_gateway":
+        return "NAT gateway"
+
+    if resource.type == "aws_cloudfront_distribution":
+        return "CloudFront distribution"
+
+    return resource.type
+
+
+def _clean_label(value: object) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, list):
+        return _first_label(value)
+    text = str(value).strip('"').strip("'")
+    if not text or "${" in text or text.startswith("local.") or text.startswith("var."):
+        return None
+    return text
+
+
+def _first_label(value: object) -> str | None:
+    if isinstance(value, list) and value:
+        return _clean_label(value[0])
+    return _clean_label(value)
+
+
+def _node_count(attrs: dict) -> int | None:
+    scaling = attrs.get("scaling_config")
+    if isinstance(scaling, list) and scaling and isinstance(scaling[0], dict):
+        desired = scaling[0].get("desired_size")
+    elif isinstance(scaling, dict):
+        desired = scaling.get("desired_size")
+    else:
+        desired = attrs.get("count")
+
+    try:
+        return int(desired) if desired is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _count_from_meta(attrs: dict) -> int | None:
+    for_each = attrs.get("for_each")
+    if isinstance(for_each, list):
+        return len(for_each)
+    if isinstance(for_each, dict):
+        return len(for_each)
+    count = attrs.get("count")
+    try:
+        return int(count) if count is not None else None
+    except (TypeError, ValueError):
+        return None
 
 
 # ── Server ─────────────────────────────────────────────────────────────────

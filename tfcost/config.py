@@ -26,5 +26,8 @@ TIER = os.getenv("TFCOST_TIER", "free")  # free | sme | mid
 DISCLAIMER = (
     "Estimates based on public on-demand rates. "
     "Enterprise discounts, Reserved Instances, and Savings Plans "
-    "not included in base estimate."
+    "not included in base estimate. "
+    "Always verify computed costs against your cloud provider billing tools."
 )
+
+COPYRIGHT = "Copyright © tfcost"

@@ -5,8 +5,8 @@ from tfcost.config import TIER
 TIER_FEATURES: dict[str, dict] = {
     "free": {
         "clouds":         ["aws"],
-        "compliance":     False,
-        "export_html":    False,
+        "compliance":     True,
+        "export_html":    True,
         "export_pdf":     False,
         "cicd_mode":      False,
         "history":        False,

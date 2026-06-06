@@ -13,15 +13,15 @@ from tfcost.db.cache import cache_get, cache_get_stale, cache_set
 
 console = Console(stderr=True)
 
-# EC2 filters that must be included for unambiguous OnDemand pricing
 _EC2_BASE_FILTERS = [
-    {"Field": "preInstalledSw",  "Type": "EQUALS", "Value": "NA"},
+    {"Field": "preInstalledSw", "Type": "EQUALS", "Value": "NA"},
     {"Field": "capacitystatus",  "Type": "EQUALS", "Value": "Used"},
 ]
 
+_GRAVITON_PREFIXES = ("t4g.", "m6g.", "m7g.", "c6g.", "c7g.", "r6g.", "r7g.", "x2g.")
+
 
 def _mcp_command(region: str) -> tuple[list[str], dict[str, str]]:
-    """Return (cmd, env) — reads .mcp.json if present, else uses default uvx command."""
     mcp_json = Path.cwd() / ".mcp.json"
     if mcp_json.exists():
         try:
@@ -35,17 +35,12 @@ def _mcp_command(region: str) -> tuple[list[str], dict[str, str]]:
             pass
 
     import sys as _sys
-    python = _sys.executable
-    cmd = [python, "-m", "awslabs.aws_pricing_mcp_server.server"]
+    cmd = [_sys.executable, "-m", "awslabs.aws_pricing_mcp_server.server"]
     env = {**os.environ, "FASTMCP_LOG_LEVEL": "ERROR", "AWS_REGION": region}
     return cmd, env
 
 
 def _call_tool(tool_name: str, arguments: dict[str, Any], region: str) -> dict[str, Any]:
-    """
-    Spawn MCP server subprocess, send one tool call, parse response.
-    Raises RuntimeError on failure so caller can fall back to cache.
-    """
     cmd, env = _mcp_command(region)
 
     messages = [
@@ -55,12 +50,9 @@ def _call_tool(tool_name: str, arguments: dict[str, Any], region: str) -> dict[s
         {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
          "params": {"name": tool_name, "arguments": arguments}},
+        {"jsonrpc": "2.0", "id": 3, "method": "shutdown", "params": {}},
     ]
     stdin = "\n".join(json.dumps(m) for m in messages) + "\n"
-
-    # Add shutdown after tool call so server flushes and exits
-    shutdown_msg = {"jsonrpc": "2.0", "id": 3, "method": "shutdown", "params": {}}
-    stdin += json.dumps(shutdown_msg) + "\n"
 
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True, env=env)
@@ -70,7 +62,6 @@ def _call_tool(tool_name: str, arguments: dict[str, Any], region: str) -> dict[s
         proc.kill()
         stdout, _ = proc.communicate()
 
-    # Scan all stdout lines for id=2 response
     for line in stdout.splitlines():
         line = line.strip()
         if not line:
@@ -79,13 +70,10 @@ def _call_tool(tool_name: str, arguments: dict[str, Any], region: str) -> dict[s
             msg = json.loads(line)
         except json.JSONDecodeError:
             continue
-
         if msg.get("id") != 2:
             continue
-
         if "error" in msg:
             raise RuntimeError(f"MCP error: {msg['error']}")
-
         content = msg.get("result", {}).get("content", [])
         for block in content:
             if block.get("type") != "text":
@@ -98,7 +86,6 @@ def _call_tool(tool_name: str, arguments: dict[str, Any], region: str) -> dict[s
             except json.JSONDecodeError:
                 return {"raw": text}
 
-    # Check notification messages for credential errors
     for line in stdout.splitlines():
         try:
             msg = json.loads(line)
@@ -115,11 +102,6 @@ def _call_tool(tool_name: str, arguments: dict[str, Any], region: str) -> dict[s
 
 
 def _extract_hourly_price(raw: dict[str, Any]) -> float | None:
-    """
-    Parse hourly OnDemand price from MCP get_pricing response.
-    Response structure: {status, data: [{product, terms, ...}], ...}
-    """
-    # MCP wraps results in "data" list
     items = raw.get("data") or raw.get("priceList") or []
     if isinstance(items, dict):
         items = [items]
@@ -130,11 +112,10 @@ def _extract_hourly_price(raw: dict[str, Any]) -> float | None:
                 item = json.loads(item)
             except Exception:
                 continue
-        terms = item.get("terms", {})
+        terms     = item.get("terms", {})
         on_demand = terms.get("OnDemand", {})
         for offer in on_demand.values():
-            dims = offer.get("priceDimensions", {})
-            for dim in dims.values():
+            for dim in offer.get("priceDimensions", {}).values():
                 usd = dim.get("pricePerUnit", {}).get("USD", "0")
                 try:
                     price = float(usd)
@@ -143,29 +124,19 @@ def _extract_hourly_price(raw: dict[str, Any]) -> float | None:
                 except (ValueError, TypeError):
                     continue
 
-    # Fallback: raw text
     raw_text = raw.get("raw", "")
     if raw_text:
-        match = re.search(r'\$([0-9]+\.[0-9]+)\s*per\s*(?:hour|Hrs?)', raw_text, re.IGNORECASE)
-        if match:
-            return float(match.group(1))
-
+        m = re.search(r'\$([0-9]+\.[0-9]+)\s*per\s*(?:hour|Hrs?)', raw_text, re.IGNORECASE)
+        if m:
+            return float(m.group(1))
     return None
 
-
-# ── Main public interface ──────────────────────────────────────────────────
 
 def query_aws_pricing(
     service: str,
     filters: dict[str, Any],
     region: str = "us-east-1",
 ) -> dict[str, Any]:
-    """
-    Fetch AWS pricing via MCP stdio server with SQLite cache.
-    Never raises — returns {} as last resort so fallback rates are used.
-    Stores and returns already-extracted {pricePerUnit: x} to keep
-    pricers simple — they just do raw.get("pricePerUnit", "0").
-    """
     cached = cache_get("aws", service, region, filters)
     if cached is not None:
         return cached
@@ -173,21 +144,21 @@ def query_aws_pricing(
     mcp_filters = [
         {"Field": k, "Type": "EQUALS", "Value": str(v)}
         for k, v in filters.items()
-        if k not in ("productFamily",)
+        if k != "productFamily"
     ]
 
     if service == "AmazonEC2" and "instanceType" in filters:
-        existing_fields = {f["Field"] for f in mcp_filters}
+        existing = {f["Field"] for f in mcp_filters}
         for f in _EC2_BASE_FILTERS:
-            if f["Field"] not in existing_fields:
+            if f["Field"] not in existing:
                 mcp_filters.append(f)
 
     arguments = {
-        "service_code": service,
-        "region":       region,
-        "filters":      mcp_filters,
+        "service_code":   service,
+        "region":         region,
+        "filters":        mcp_filters,
         "output_options": {"pricing_terms": ["OnDemand"]},
-        "max_results":  5,
+        "max_results":    5,
     }
 
     try:
@@ -207,15 +178,17 @@ def query_aws_pricing(
     return {}
 
 
-# ── Convenience helpers ────────────────────────────────────────────────────
-
 def get_ec2_price(instance_type: str, os_name: str, region: str) -> dict[str, Any]:
-    return query_aws_pricing(
-        service="AmazonEC2",
-        filters={"instanceType": instance_type, "operatingSystem": os_name,
-                 "tenancy": "Shared"},
-        region=region,
-    )
+    filters: dict[str, Any] = {
+        "instanceType":    instance_type,
+        "operatingSystem": os_name,
+        "tenancy":         "Shared",
+        "licenseModel":    "No License required",
+    }
+    # Graviton/ARM instances need explicit architecture filter
+    if any(instance_type.startswith(p) for p in _GRAVITON_PREFIXES):
+        filters["processorArchitecture"] = "ARM 64"
+    return query_aws_pricing(service="AmazonEC2", filters=filters, region=region)
 
 
 def get_rds_price(instance_class: str, engine: str, multi_az: bool, region: str) -> dict[str, Any]:
@@ -243,5 +216,4 @@ def get_nat_price(region: str) -> dict[str, Any]:
     )
 
 
-# Export the price extractor for use in pricers
 extract_hourly_price = _extract_hourly_price

@@ -41,10 +41,14 @@ SUPPORTED_RESOURCES: set[str] = {
     "aws_s3_bucket",
     "aws_ebs_volume",
     "aws_efs_file_system",
+    "aws_ecr_repository",
     "aws_nat_gateway",
     "aws_cloudfront_distribution",
     "aws_vpn_connection",
     "aws_route53_zone",
+    "aws_route53_record",
+    "aws_acm_certificate",
+    "aws_acm_certificate_validation",
     "aws_db_instance",
     "aws_rds_cluster",
     "aws_rds_cluster_instance",
@@ -96,6 +100,7 @@ def build_resource_map(
         res_region = (
             resolved_attrs.get("region")
             or resolved_attrs.get("availability_zone", "")[:9]  # e.g. us-east-1a → us-east-1
+            or _provider_alias_region(parsed, resolved_attrs.get("provider"), resolver)
             or provider_region
         )
 
@@ -124,6 +129,7 @@ def build_resource_map(
         res_region = (
             resolved_attrs.get("region")
             or resolved_attrs.get("availability_zone", "")[:9]
+            or _provider_alias_region(parsed, resolved_attrs.get("provider"), root_resolver)
             or provider_region
         )
         resources.append(Resource(
@@ -154,12 +160,25 @@ def _module_resolvers(
 ) -> dict[str, VarResolver]:
     resolvers: dict[str, VarResolver] = {}
     for module_name, values in parsed.get("module_var_values", {}).items():
+        module = parsed.get("modules", {}).get(module_name, {})
+        caller_dir = str(module.get("caller_dir", ""))
+        caller_parsed = dict(parsed)
+        caller_parsed["variables"] = parsed.get("variables_by_dir", {}).get(
+            caller_dir,
+            parsed.get("root_variables", parsed.get("variables", {})),
+        )
+        caller_parsed["var_values"] = parsed.get("var_values_by_dir", {}).get(
+            caller_dir,
+            parsed.get("var_values", {}),
+        )
+        caller_resolver = VarResolver(caller_parsed)
+
         module_parsed = dict(parsed)
         module_parsed["variables"] = parsed.get("module_variables", {}).get(
             module_name,
             parsed.get("variables", {}),
         )
-        module_parsed["var_values"] = root_resolver.resolve(values, f"module.{module_name}")
+        module_parsed["var_values"] = caller_resolver.resolve(values, f"module.{module_name}")
         resolvers[module_name] = VarResolver(module_parsed)
     root_resolver.assumptions.clear()
     return resolvers
@@ -173,6 +192,30 @@ def _provider_region(parsed: dict[str, Any], resolver: VarResolver) -> str | Non
     if not region:
         return None
     resolved = resolver.resolve(region, "provider.aws")
+    return resolved if isinstance(resolved, str) else None
+
+
+def _provider_alias_region(
+    parsed: dict[str, Any],
+    provider_ref: Any,
+    resolver: VarResolver,
+) -> str | None:
+    if not isinstance(provider_ref, str):
+        return None
+
+    ref = provider_ref.strip('"').strip("'")
+    if ref.startswith("${") and ref.endswith("}"):
+        ref = ref[2:-1]
+
+    provider = parsed.get("providers", {}).get(ref)
+    if not isinstance(provider, dict):
+        return None
+
+    region = provider.get("region")
+    if not region:
+        return None
+
+    resolved = resolver.resolve(region, f"provider.{ref}")
     return resolved if isinstance(resolved, str) else None
 
 
