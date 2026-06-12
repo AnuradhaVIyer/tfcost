@@ -55,7 +55,8 @@ If you received the Windows executable:
 tfcost.exe version
 ```
 
-Put `tfcost.exe` in a folder that is on your `PATH`, or run it from the folder where you downloaded it:
+Release ZIP files use a versioned archive name such as `tfcost-0.1.0-windows-x64.zip`.
+The executable inside is `tfcost.exe`.
 
 ```cmd
 .\tfcost.exe version
@@ -205,6 +206,6 @@ This repository includes a manual GitHub Actions workflow for building `tfcost.e
 3. Select **Build Windows Release**.
 4. Click **Run workflow**.
 5. Enter a version such as `0.1.0`.
-6. Download `tfcost.exe` from the workflow artifact or from the generated GitHub release.
+6. Download `tfcost.exe` or `tfcost-<version>-windows-x64.zip` from the workflow artifact or from the generated GitHub release.
 
-The workflow runs on `windows-latest`, installs Python 3.11, installs project dependencies and PyInstaller, builds `dist/tfcost.exe`, and uploads it to the release tagged with the version you entered.
+The workflow runs on `windows-latest`, installs Python 3.11, installs project dependencies and PyInstaller, builds `dist\tfcost.exe` with the `python-hcl2` grammar data included, packages it inside `tfcost-<version>-windows-x64.zip`, and uploads it to the release tagged with the version you entered.

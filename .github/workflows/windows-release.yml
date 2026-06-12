@@ -33,7 +33,7 @@ jobs:
 
       - name: Build executable
         run: |
-          pyinstaller --onefile --name tfcost tfcost/cli.py
+          pyinstaller --onefile --name tfcost --collect-data hcl2 tfcost/cli.py
           .\dist\tfcost.exe version
 
       - name: Package release files
@@ -41,7 +41,7 @@ jobs:
           $version = "${{ inputs.version }}"
           $releaseName = "tfcost-$version-windows-x64"
           New-Item -ItemType Directory -Path "dist\$releaseName" -Force
-          Copy-Item "dist\tfcost.exe" "dist\$releaseName\$releaseName.exe"
+          Copy-Item "dist\tfcost.exe" "dist\$releaseName\tfcost.exe"
           Copy-Item "README.md" "dist\$releaseName\README.md"
           Compress-Archive -Path "dist\$releaseName\*" -DestinationPath "dist\$releaseName.zip" -Force
 
@@ -50,7 +50,7 @@ jobs:
         with:
           name: tfcost-${{ inputs.version }}-windows
           path: |
-            dist/tfcost-${{ inputs.version }}-windows-x64/tfcost-${{ inputs.version }}-windows-x64.exe
+            dist/tfcost-${{ inputs.version }}-windows-x64/tfcost.exe
             dist/tfcost-${{ inputs.version }}-windows-x64.zip
           if-no-files-found: error
 
@@ -60,7 +60,7 @@ jobs:
           tag_name: v${{ inputs.version }}
           name: tfcost v${{ inputs.version }}
           files: |
-            dist/tfcost-${{ inputs.version }}-windows-x64/tfcost-${{ inputs.version }}-windows-x64.exe
+            dist/tfcost-${{ inputs.version }}-windows-x64/tfcost.exe
             dist/tfcost-${{ inputs.version }}-windows-x64.zip
           fail_on_unmatched_files: true
           generate_release_notes: true

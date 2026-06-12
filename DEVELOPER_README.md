@@ -141,7 +141,7 @@ Install PyInstaller:
 Build:
 
 ```cmd
-.\.venv\Scripts\pyinstaller.exe --onefile --name tfcost scripts\tfcost_entry.py
+.\.venv\Scripts\pyinstaller.exe --onefile --name tfcost --collect-data hcl2 scripts\tfcost_entry.py
 ```
 
 Output:
@@ -170,7 +170,7 @@ Recommended pipeline steps:
 2. setup-python
 3. pip install -e .[dev]
 4. python -m pytest tests
-5. pyinstaller --onefile --name tfcost scripts/tfcost_entry.py
+5. pyinstaller --onefile --name tfcost --collect-data hcl2 scripts/tfcost_entry.py
 6. upload dist/tfcost.exe as an artifact
 ```
 
