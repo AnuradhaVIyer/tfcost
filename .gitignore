@@ -83,7 +83,23 @@ Thumbs.db
 # Folders & files
 # =======================================================================
 ./infra*
-./terraform*
 ./scripts*
 check_cache.py
 debug_*.py
+
+# =======================================================================
+# Terraform
+# =======================================================================
+terraform/
+.terraform/
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.tfvars
+*.tfvars.json
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+.terraform.lock.hcl
