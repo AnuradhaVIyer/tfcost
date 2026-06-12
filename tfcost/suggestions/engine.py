@@ -79,8 +79,8 @@ def _gp2_to_gp3(resource: Resource, result: PriceResult | None, _by_type: dict) 
         priority="HIGH",
         title="Migrate EBS gp2 → gp3",
         description=(
-            f"gp3 is $0.08/GB vs gp2 at $0.10/GB — 20% cheaper with better baseline "
-            f"performance (3000 IOPS, 125 MB/s included). Change volume type to 'gp3'."
+            "gp3 is $0.08/GB vs gp2 at $0.10/GB — 20% cheaper with better baseline "
+            "performance (3000 IOPS, 125 MB/s included). Change volume type to 'gp3'."
         ),
         estimated_saving=saving,
     )

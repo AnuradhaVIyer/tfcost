@@ -8,7 +8,7 @@ from tfcost.parser.hcl_reader import read_tf_directory
 from tfcost.parser.resource_map import Resource, build_resource_map
 from tfcost.pricing.aws import price_resource
 from tfcost.pricing.base import PriceResult
-from tfcost.security.checks import Finding, Severity, run_security_checks
+from tfcost.security.checks import Finding, Severity
 
 
 def test_provider_alias_regions_are_resolved(tmp_path: Path) -> None:

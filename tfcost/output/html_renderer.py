@@ -5,7 +5,6 @@ from __future__ import annotations
 import http.server
 import threading
 import webbrowser
-from decimal import Decimal
 from pathlib import Path
 
 from tfcost.compliance import COMPLIANCE_CHECKS

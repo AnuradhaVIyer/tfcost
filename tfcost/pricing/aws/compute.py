@@ -4,7 +4,7 @@ from decimal import Decimal
 from typing import Any
 
 from tfcost.parser.resource_map import Resource
-from tfcost.pricing.aws.mcp_client import get_ec2_price, query_aws_pricing
+from tfcost.pricing.aws.mcp_client import get_ec2_price
 from tfcost.pricing.base import LineItem, PriceResult, PricingProvider
 
 HOURS_PER_MONTH = Decimal("730")

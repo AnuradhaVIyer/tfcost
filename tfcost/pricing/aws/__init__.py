@@ -1,5 +1,6 @@
-from decimal import Decimal
 """AWS pricing dispatcher — routes each resource type to its pricer."""
+
+from decimal import Decimal
 
 from tfcost.parser.resource_map import Resource
 from tfcost.pricing.aws.compute import EC2Pricer, ECSFargatePricer, EKSPricer, LambdaPricer
