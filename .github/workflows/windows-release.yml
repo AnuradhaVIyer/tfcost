@@ -1,0 +1,66 @@
+name: Build Windows Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version, for example 0.1.0"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build tfcost.exe
+    runs-on: windows-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install .
+          python -m pip install pyinstaller boto3
+
+      - name: Build executable
+        run: |
+          pyinstaller --onefile --name tfcost tfcost/cli.py
+          .\dist\tfcost.exe version
+
+      - name: Package release files
+        run: |
+          $version = "${{ inputs.version }}"
+          $releaseName = "tfcost-$version-windows-x64"
+          New-Item -ItemType Directory -Path "dist\$releaseName" -Force
+          Copy-Item "dist\tfcost.exe" "dist\$releaseName\$releaseName.exe"
+          Copy-Item "README.md" "dist\$releaseName\README.md"
+          Compress-Archive -Path "dist\$releaseName\*" -DestinationPath "dist\$releaseName.zip" -Force
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tfcost-${{ inputs.version }}-windows
+          path: |
+            dist/tfcost-${{ inputs.version }}-windows-x64/tfcost-${{ inputs.version }}-windows-x64.exe
+            dist/tfcost-${{ inputs.version }}-windows-x64.zip
+          if-no-files-found: error
+
+      - name: Upload release artifact
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ inputs.version }}
+          name: tfcost v${{ inputs.version }}
+          files: |
+            dist/tfcost-${{ inputs.version }}-windows-x64/tfcost-${{ inputs.version }}-windows-x64.exe
+            dist/tfcost-${{ inputs.version }}-windows-x64.zip
+          fail_on_unmatched_files: true
+          generate_release_notes: true
