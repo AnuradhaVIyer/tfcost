@@ -33,7 +33,7 @@ jobs:
 
       - name: Build executable
         run: |
-          pyinstaller --onefile --name tfcost --collect-data hcl2 tfcost/cli.py
+          pyinstaller --onefile --name tfcost --collect-data hcl2 --collect-data tfcost tfcost/cli.py
           .\dist\tfcost.exe version
 
       - name: Package release files

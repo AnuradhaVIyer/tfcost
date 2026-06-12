@@ -208,4 +208,4 @@ This repository includes a manual GitHub Actions workflow for building `tfcost.e
 5. Enter a version such as `0.1.0`.
 6. Download `tfcost.exe` or `tfcost-<version>-windows-x64.zip` from the workflow artifact or from the generated GitHub release.
 
-The workflow runs on `windows-latest`, installs Python 3.11, installs project dependencies and PyInstaller, builds `dist\tfcost.exe` with the `python-hcl2` grammar data included, packages it inside `tfcost-<version>-windows-x64.zip`, and uploads it to the release tagged with the version you entered.
+The workflow runs on `windows-latest`, installs Python 3.11, installs project dependencies and PyInstaller, builds `dist\tfcost.exe` with required package data included, packages it inside `tfcost-<version>-windows-x64.zip`, and uploads it to the release tagged with the version you entered.

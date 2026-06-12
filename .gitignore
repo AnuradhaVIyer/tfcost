@@ -23,6 +23,7 @@ include/
 # =======================================================================
 develop-eggs/
 dist/
+build/
 downloads/
 eggs/
 .eggs/
@@ -33,6 +34,7 @@ var/
 wheels/
 share/python-wheels/
 *.egg-info/
+*.spec
 .installed.cfg
 *.egg
 MANIFEST

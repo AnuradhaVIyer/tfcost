@@ -2,14 +2,13 @@
 
 from dataclasses import dataclass
 from enum import Enum
-from pathlib import Path
+from importlib import resources
 from typing import Any
 
 import yaml
 
 from tfcost.parser.resource_map import Resource
 
-_RULES_PATH = Path(__file__).parent / "rules.yaml"
 _SUPPRESS_PREFIX = "tfcost:ignore:"
 
 
@@ -186,8 +185,8 @@ def _check_no_retention(resource: Resource, attr: str | None, _by_type: dict) ->
 # ── Helpers ────────────────────────────────────────────────────────────────
 
 def _load_rules() -> list[dict[str, Any]]:
-    with _RULES_PATH.open() as f:
-        return yaml.safe_load(f)["rules"]
+    rules_text = resources.files("tfcost.security").joinpath("rules.yaml").read_text()
+    return yaml.safe_load(rules_text)["rules"]
 
 
 def _is_suppressed(resource: Resource, rule_id: str) -> bool:

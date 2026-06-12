@@ -30,6 +30,9 @@ tfcost = "tfcost.cli:app"
 where = ["."]
 include = ["tfcost*"]
 
+[tool.setuptools.package-data]
+"tfcost.security" = ["rules.yaml"]
+
 [tool.ruff]
 line-length = 100
 target-version = "py311"
