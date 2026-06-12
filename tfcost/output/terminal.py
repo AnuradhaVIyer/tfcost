@@ -3,9 +3,7 @@
 from decimal import Decimal
 
 from rich import box
-from rich.columns import Columns
 from rich.console import Console
-from rich.panel import Panel
 from rich.rule import Rule
 from rich.table import Table
 
@@ -120,22 +118,31 @@ def render(
 
     # ── Header ──────────────────────────────────────────────────────────────
     console.print()
-    console.print(Panel.fit(
-        "[bold bright_cyan]tfcost[/bold bright_cyan] "
-        "[dim]Terraform cost, security, and compliance report[/dim]",
-        box=box.ROUNDED,
-        border_style="bright_cyan",
+    console.print(Rule(
+        "[bold bright_cyan] tfcost [/bold bright_cyan]"
+        "[dim] Terraform cost, security, and compliance report [/dim]",
+        style="bright_cyan",
     ))
-    console.print(Columns([
-        _metric_panel("Path", path, "dim"),
-        _metric_panel("Environment", env_tag, env_col),
-        _metric_panel("Monthly", f"${total_mo:.2f}", "green"),
-    ], equal=True, expand=True))
-    console.print(Columns([
-        _metric_panel("Annual", f"${total_yr:.2f}", "green"),
-        _metric_panel("Findings", str(active_f), "red" if active_f else "green"),
-        _metric_panel("Unsupported", str(unsupported), "yellow" if unsupported else "green"),
-    ], equal=True, expand=True))
+    findings_col = "red" if active_f else "green"
+    unsup_col    = "yellow" if unsupported else "green"
+    header = Table(box=box.SIMPLE_HEAVY, expand=True, pad_edge=False, show_header=False)
+    header.add_column("Label", style="dim", width=14)
+    header.add_column("Value")
+    header.add_column("Label", style="dim", width=14)
+    header.add_column("Value")
+    header.add_row(
+        "Path", f"[dim]{path}[/dim]",
+        "Annual", f"[green]${total_yr:.2f}[/green]",
+    )
+    header.add_row(
+        "Environment", env_tag,
+        "Findings", f"[{findings_col}]{active_f}[/{findings_col}]",
+    )
+    header.add_row(
+        "Monthly", f"[green]${total_mo:.2f}[/green]",
+        "Unsupported", f"[{unsup_col}]{unsupported}[/{unsup_col}]",
+    )
+    console.print(header)
 
     section = 1
 
@@ -178,12 +185,9 @@ def render(
         console.print("[dim]Run with --detailed to show line items, savings, suggestions, and assumptions.[/dim]")
 
     console.print()
-    console.print(Panel(
-        f"[dim]{DISCLAIMER}[/dim]\n[dim]{COPYRIGHT}[/dim]",
-        box=box.ROUNDED,
-        border_style="dim",
-        expand=True,
-    ))
+    console.print(Rule(style="dim"))
+    console.print(f"[dim]{DISCLAIMER}[/dim]")
+    console.print(f"[dim]{COPYRIGHT}[/dim]")
     console.print()
 
 
@@ -197,22 +201,8 @@ def _render_section(num: int, title: str) -> None:
     ))
 
 
-def _metric_panel(label: str, value: str, colour: str) -> Panel:
-    return Panel(
-        f"[dim]{label}[/dim]\n[{colour}]{value}[/{colour}]",
-        box=box.ROUNDED,
-        border_style="bright_black",
-        padding=(0, 1),
-    )
-
-
 def _empty(message: str, style: str = "dim") -> None:
-    console.print(Panel(
-        f"[{style}]{message}[/{style}]",
-        box=box.ROUNDED,
-        border_style="bright_black",
-        padding=(0, 1),
-    ))
+    console.print(f"  [{style}]{message}[/{style}]")
 
 
 # ── Section 1: Cost by category ────────────────────────────────────────────
