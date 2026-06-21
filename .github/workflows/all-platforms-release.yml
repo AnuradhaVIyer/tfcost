@@ -1,0 +1,31 @@
+name: Build All Platform Releases
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version, for example 0.1.0"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    uses: ./.github/workflows/windows-release.yml
+    with:
+      version: ${{ inputs.version }}
+    secrets: inherit
+
+  build-linux:
+    uses: ./.github/workflows/linux-release.yml
+    with:
+      version: ${{ inputs.version }}
+    secrets: inherit
+
+  build-macos:
+    uses: ./.github/workflows/macos-release.yml
+    with:
+      version: ${{ inputs.version }}
+    secrets: inherit

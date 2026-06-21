@@ -7,6 +7,11 @@ on:
         description: "Release version, for example 0.1.0"
         required: true
         type: string
+  workflow_call:            # also callable from another workflow
+    inputs:
+      version:
+        type: string
+        required: true
 
 permissions:
   contents: write
@@ -64,3 +69,14 @@ jobs:
             dist/tfcost-${{ inputs.version }}-windows-x64.zip
           fail_on_unmatched_files: true
           generate_release_notes: true
+
+      - name: Upload to CloudQuote public repo
+        env:
+          GH_TOKEN: ${{ secrets.CLOUDQUOTE_PAT }}
+        run: |
+          $version = "${{ inputs.version }}"
+          gh release upload v$version `
+            "dist/tfcost-$version-windows-x64/tfcost.exe" `
+            "dist/tfcost-$version-windows-x64.zip" `
+            --repo AnuradhaVIyer/cloudquote `
+            --clobber
