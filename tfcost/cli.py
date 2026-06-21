@@ -31,6 +31,10 @@ def analyse(
     detailed: bool = typer.Option(False, "--detailed", help="Show detailed line items, savings, suggestions, and assumptions"),
     env: Optional[str] = typer.Option(None, "--env",
                                       help="Environment label e.g. production, staging"),
+    usage_config: Optional[Path] = typer.Option(None, "--usage-config",
+                                                help="YAML file with runtime usage estimates"),
+    strict_pricing: bool = typer.Option(False, "--strict-pricing",
+                                        help="Fail if a required price uses fallback pricing"),
 ) -> None:
     """Analyse Terraform files and produce cost estimate + security report."""
 
@@ -74,6 +78,11 @@ def analyse(
     # Detect environment
     environment = env if env else _detect_env(parsed, path)
 
+    # External usage estimates for elastic/runtime-priced services
+    from tfcost.usage_config import apply_usage_config, discover_usage_config, load_usage_config
+    usage_path = usage_config or discover_usage_config(path)
+    apply_usage_config(resources, load_usage_config(usage_path, environment))
+
     if not resources:
         err.print("[yellow]  No supported resources found.[/yellow]")
         raise typer.Exit(0)
@@ -92,6 +101,14 @@ def analyse(
     from tfcost.pricing.aws import price_resource
     err.print("[dim]  Fetching prices ...[/dim]")
     results = {r.id: price_resource(r) for r in resources}
+
+    if strict_pricing:
+        failures = _pricing_failures(results)
+        if failures:
+            err.print("[red]Pricing failed strict validation:[/red]")
+            for failure in failures:
+                err.print(f"[red]- {failure}[/red]")
+            raise typer.Exit(2)
 
     # Apply discount multiplier
     if discount:
@@ -258,13 +275,13 @@ def licence() -> None:
 
 @app.command(name="update-db")
 def update_db() -> None:
-    """Clear stale price cache to force fresh MCP fetches on next run."""
+    """Clear stale price cache to force fresh pricing fetches on next run."""
     from tfcost.db.models import get_session, PriceCache
     with get_session() as session:
         deleted = session.query(PriceCache).delete()
         session.commit()
     console.print(
-        f"[green]✓ Cache cleared ({deleted} entries). "
+        f"[green]Cache cleared ({deleted} entries). "
         "Prices will refresh on next analyse run.[/green]"
     )
 
@@ -294,6 +311,22 @@ def _detect_env(parsed: dict, path: Path) -> str:
             return part.lower()
 
     return "unknown"
+
+
+def _pricing_failures(results: dict) -> list[str]:
+    bad_sources = {"default-region-fallback", "static-fallback"}
+    failures: list[str] = []
+    for resource_id, result in results.items():
+        if getattr(result, "unsupported", False):
+            continue
+        if getattr(result, "pricing_failed", False):
+            failures.append(f"{resource_id}: pricing failed")
+        for item in getattr(result, "line_items", []):
+            source = getattr(item, "pricing_source", "unknown")
+            if source in bad_sources:
+                region = getattr(item, "price_region", None) or getattr(result, "region", "unknown")
+                failures.append(f"{resource_id}: {item.label} uses {source} ({region})")
+    return failures
 
 
 # ── Export helpers ─────────────────────────────────────────────────────────

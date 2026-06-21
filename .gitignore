@@ -86,6 +86,8 @@ Thumbs.db
 # =======================================================================
 infra*/
 scripts*/
+reports/
+**/reports/
 check_cache.py
 debug_*.py
 

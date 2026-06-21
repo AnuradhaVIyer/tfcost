@@ -62,6 +62,13 @@ _CATEGORY = {
     "aws_alb":                           "Network",
     "aws_eip":                           "Network",
     "aws_cloudfront_distribution":       "Network",
+    "aws_wafv2_web_acl":                 "Security",
+    "aws_wafv2_web_acl_association":     "Security",
+    "aws_wafv2_rule_group":              "Security",
+    "aws_wafv2_ip_set":                  "Security",
+    "aws_wafv2_regex_pattern_set":       "Security",
+    "aws_waf_web_acl":                   "Security",
+    "aws_wafregional_web_acl":           "Security",
     "aws_vpn_connection":                "Network",
     "aws_route53_zone":                  "Network",
     "aws_route53_record":                "Network",
@@ -146,8 +153,8 @@ def render(
 
     section = 1
 
-    # ── Section 1: Cost by category ─────────────────────────────────────────
-    _render_section(section, "Cost Estimate by Category")
+    # ── Section 1: Cost by resource ─────────────────────────────────────────
+    _render_section(section, "Cost Estimate by Resource")
     section += 1
     _render_cost_table(resources, results)
 
@@ -205,7 +212,7 @@ def _empty(message: str, style: str = "dim") -> None:
     console.print(f"  [{style}]{message}[/{style}]")
 
 
-# ── Section 1: Cost by category ────────────────────────────────────────────
+# ── Section 1: Cost by resource ─────────────────────────────────────────────
 
 def _render_cost_table(resources: list[Resource], results: dict[str, PriceResult]) -> None:
     supported = {k: v for k, v in results.items() if not v.unsupported and v.monthly_cost > 0}
@@ -213,21 +220,15 @@ def _render_cost_table(resources: list[Resource], results: dict[str, PriceResult
         _empty("No billable resources found.")
         return
 
-    # Group by category
-    category_totals: dict[str, Decimal] = {}
-    category_resources: dict[str, list[tuple[str, PriceResult]]] = {}
-
-    for resource in resources:
-        result = results.get(resource.id)
-        if not result or result.unsupported or result.monthly_cost == 0:
-            continue
-        cat = _CATEGORY.get(resource.type, "Other")
-        category_totals[cat]    = category_totals.get(cat, Decimal("0")) + result.monthly_cost
-        category_resources.setdefault(cat, []).append((resource.id, result))
+    rows = _cost_rows_by_category(resources, results)
+    category_resources: dict[str, list[tuple[str, str, str, Decimal]]] = {}
+    for category, resource_id, configuration, region, monthly in rows:
+        category_resources.setdefault(category, []).append((resource_id, configuration, region, monthly))
 
     table = Table(box=box.ROUNDED, show_footer=True, expand=True, pad_edge=False)
     table.add_column("Category",   style="bold", width=12)
     table.add_column("Resource",   style="cyan", ratio=3, overflow="fold")
+    table.add_column("Configuration", style="dim", ratio=2, overflow="fold")
     table.add_column("Region",     style="dim", width=12)
     table.add_column("Monthly",    justify="right",
                      footer=f"[bold green]${_total_monthly(supported):.2f}[/bold green]")
@@ -238,13 +239,14 @@ def _render_cost_table(resources: list[Resource], results: dict[str, PriceResult
         col   = _CATEGORY_COLOUR.get(cat, "white")
         items = category_resources[cat]
         first = True
-        for rid, result in sorted(items, key=lambda x: x[1].monthly_cost, reverse=True):
+        for rid, configuration, region, monthly in sorted(items, key=lambda x: x[3], reverse=True):
             table.add_row(
                 f"[{col}]{cat}[/{col}]" if first else "",
                 rid,
-                result.region,
-                f"[green]${result.monthly_cost:.2f}[/green]",
-                f"[dim]${result.annual_cost:.2f}[/dim]",
+                configuration,
+                region,
+                f"[green]${monthly:.2f}[/green]",
+                f"[dim]${monthly * 12:.2f}[/dim]",
             )
             first = False
 
@@ -279,6 +281,7 @@ def _render_line_items(resources: list[Resource], results: dict[str, PriceResult
         table.add_column("Qty",        justify="right", style="dim")
         table.add_column("Unit",       style="dim")
         table.add_column("Unit price", justify="right", style="dim")
+        table.add_column("Source",     style="dim")
         table.add_column("Monthly",    justify="right",
                          footer=f"[bold]${result.monthly_cost:.2f}[/bold]")
 
@@ -288,6 +291,7 @@ def _render_line_items(resources: list[Resource], results: dict[str, PriceResult
                 f"{item.quantity:.2f}",
                 item.unit,
                 f"${item.unit_price:.6f}",
+                _line_item_source(item),
                 f"[green]${item.monthly_cost:.2f}[/green]",
             )
         console.print(table)
@@ -476,3 +480,226 @@ def _total_monthly(results: dict[str, PriceResult]) -> Decimal:
 
 def _total_annual(results: dict[str, PriceResult]) -> Decimal:
     return sum(r.annual_cost for r in results.values())
+
+
+def _line_item_source(item) -> str:
+    source = getattr(item, "pricing_source", "unknown")
+    region = getattr(item, "price_region", None)
+    note = getattr(item, "pricing_note", None)
+    parts = [source]
+    if region:
+        parts.append(region)
+    if note:
+        parts.append(note)
+    return " / ".join(parts)
+
+
+def _cost_rows_by_category(
+    resources: list[Resource],
+    results: dict[str, PriceResult],
+) -> list[tuple[str, str, str, str, Decimal]]:
+    rows: list[tuple[str, str, str, str, Decimal]] = []
+    for resource in resources:
+        result = results.get(resource.id)
+        if not result or result.unsupported or result.monthly_cost == 0:
+            continue
+
+        rows.append((
+            _CATEGORY.get(resource.type, "Other"),
+            resource.id,
+            _configuration_label(resource),
+            result.region,
+            result.monthly_cost,
+        ))
+    return rows
+
+
+def _line_item_category(resource: Resource, label: str) -> str:
+    normalized = label.lower()
+    if "data transfer" in normalized or "cross-az" in normalized:
+        return "Network"
+    if (
+        "storage" in normalized
+        or "ebs" in normalized
+        or resource.type in ("aws_s3_bucket", "aws_ebs_volume", "aws_efs_file_system")
+    ):
+        return "Storage"
+    if "monitoring" in normalized or resource.type == "aws_cloudwatch_log_group":
+        return "Monitoring"
+    return _CATEGORY.get(resource.type, "Other")
+
+
+def _native_configuration_label(resource: Resource, result: PriceResult) -> str:
+    if resource.type != "aws_db_instance":
+        return _configuration_label(resource)
+
+    has_split_storage = any(
+        _line_item_category(resource, item.label) == "Storage"
+        for item in result.line_items
+    )
+    if not has_split_storage:
+        return _configuration_label(resource)
+
+    attrs = resource.attributes
+    instance_class = _clean_label(attrs.get("instance_class"))
+    engine = _clean_label(attrs.get("engine"))
+    label = f"{engine} {instance_class}" if engine and instance_class else instance_class or engine or "RDS instance"
+    if attrs.get("multi_az"):
+        label = f"{label}, Multi-AZ"
+    return label
+
+
+def _configuration_label(resource: Resource) -> str:
+    attrs = resource.attributes
+
+    if resource.type == "aws_db_instance":
+        instance_class = _clean_label(attrs.get("instance_class"))
+        engine = _clean_label(attrs.get("engine"))
+        storage = _clean_label(attrs.get("allocated_storage"))
+        storage_type = _clean_label(attrs.get("storage_type"))
+        parts = [engine or instance_class or "RDS instance"]
+        if engine and instance_class:
+            parts[0] = f"{engine} {instance_class}"
+        if attrs.get("multi_az"):
+            parts.append("Multi-AZ")
+        if storage and storage_type:
+            parts.append(f"{storage} GB {storage_type}")
+        elif storage:
+            parts.append(f"{storage} GB storage")
+        return ", ".join(parts)
+
+    if resource.type in ("aws_elasticache_cluster", "aws_elasticache_replication_group"):
+        engine = _clean_label(attrs.get("engine")) or "cache"
+        node_type = _clean_label(attrs.get("node_type")) or "cache.t3.micro"
+        nodes = _elasticache_node_count(attrs)
+        return f"{engine} {node_type} x {nodes}"
+
+    if resource.type in ("aws_instance", "aws_eks_node_group", "aws_autoscaling_group"):
+        instance_type = _first_label(attrs.get("instance_types")) or _clean_label(attrs.get("instance_type"))
+        count = _node_count(attrs)
+        root_ebs = _root_ebs_label(attrs)
+        parts = []
+        if instance_type and count:
+            parts.append(f"{instance_type} x {count}")
+        elif instance_type:
+            parts.append(instance_type)
+        else:
+            parts.append(resource.type)
+        if root_ebs:
+            parts.append(root_ebs)
+        return ", ".join(parts)
+
+    if resource.type == "aws_s3_bucket":
+        storage = _usage_value(attrs, "storage_gb", "100")
+        source = "estimated" if "storage_gb" in attrs else "assumed"
+        requests = []
+        if "put_requests_k" in attrs:
+            requests.append(f"{_clean_label(attrs.get('put_requests_k'))}K PUT")
+        if "get_requests_k" in attrs:
+            requests.append(f"{_clean_label(attrs.get('get_requests_k'))}K GET")
+        suffix = f", {', '.join(requests)}" if requests else ", requests not included"
+        return f"{storage} GB Standard {source}{suffix}"
+
+    if resource.type == "aws_efs_file_system":
+        storage = _usage_value(attrs, "storage_gb", "100")
+        source = "estimated" if "storage_gb" in attrs else "assumed"
+        return f"EFS Standard, {storage} GB {source}"
+
+    if resource.type == "aws_nat_gateway":
+        data_gb = _first_present(attrs, ("data_processing_gb", "nat_data_processing_gb", "tfcost_data_processing_gb"))
+        if data_gb is not None:
+            return f"NAT gateway, {data_gb} GB data processing"
+        return "NAT gateway, 100 GB data processing assumed"
+
+    if resource.type == "aws_cloudfront_distribution":
+        transfer = _first_present(attrs, ("data_transfer_gb", "transfer_gb", "cloudfront_data_transfer_gb", "tfcost_data_transfer_gb"))
+        requests = _first_present(attrs, ("requests_m", "requests_millions", "cloudfront_requests_m", "tfcost_requests_m"))
+        transfer_label = f"{transfer} GB" if transfer is not None else "1 TB assumed"
+        requests_label = f"{requests}M requests" if requests is not None else "10M requests assumed"
+        return f"CloudFront, {transfer_label}, {requests_label}"
+
+    if resource.type in ("aws_wafv2_web_acl", "aws_waf_web_acl", "aws_wafregional_web_acl"):
+        paid_rules = _first_present(attrs, ("waf_rules", "paid_rules", "tfcost_waf_rules"))
+        requests = _first_present(attrs, ("waf_requests_m", "requests_m", "tfcost_waf_requests_m"))
+        if paid_rules is not None or requests is not None:
+            return f"web ACL, {paid_rules or 0} paid rules, {requests or 0}M requests"
+        rules = attrs.get("rule")
+        if isinstance(rules, (list, dict)):
+            return f"web ACL, {len(rules)} Terraform rules, paid rules not assumed"
+        return "web ACL, ACL fee only"
+
+    if resource.type in ("aws_lb", "aws_alb"):
+        return _clean_label(attrs.get("load_balancer_type")) or "load balancer"
+
+    return resource.type
+
+
+def _clean_label(value: object) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, list):
+        return _first_label(value)
+    text = str(value).strip('"').strip("'")
+    if not text or "${" in text or text.startswith("local.") or text.startswith("var."):
+        return None
+    return text
+
+
+def _usage_value(attrs: dict, key: str, default: str) -> str:
+    value = attrs.get(key)
+    return str(value) if value not in (None, "") else default
+
+
+def _first_present(attrs: dict, keys: tuple[str, ...]) -> str | None:
+    for key in keys:
+        value = attrs.get(key)
+        if value not in (None, ""):
+            return str(value)
+    return None
+
+
+def _first_label(value: object) -> str | None:
+    if isinstance(value, list) and value:
+        return _clean_label(value[0])
+    return _clean_label(value)
+
+
+def _node_count(attrs: dict) -> int | None:
+    scaling = attrs.get("scaling_config")
+    if isinstance(scaling, list) and scaling and isinstance(scaling[0], dict):
+        desired = scaling[0].get("desired_size")
+    elif isinstance(scaling, dict):
+        desired = scaling.get("desired_size")
+    else:
+        desired = attrs.get("count")
+
+    try:
+        return int(desired) if desired is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _root_ebs_label(attrs: dict) -> str | None:
+    root_block = attrs.get("root_block_device")
+    if isinstance(root_block, list) and root_block:
+        root_block = root_block[0]
+    if not isinstance(root_block, dict):
+        return None
+
+    size = _clean_label(root_block.get("volume_size"))
+    volume_type = _clean_label(root_block.get("volume_type")) or "gp3"
+    if size:
+        return f"root EBS {size} GB {volume_type}"
+    return f"root EBS {volume_type}"
+
+
+def _elasticache_node_count(attrs: dict) -> int:
+    try:
+        num_nodes = int(attrs.get("num_cache_nodes", 1) or 1)
+        num_groups = int(attrs.get("num_node_groups", 1) or 1)
+        replicas = int(attrs.get("replicas_per_node_group", 0) or 0)
+    except (TypeError, ValueError):
+        return 1
+    if num_groups > 1 or replicas > 0:
+        return max(1, num_groups * (1 + replicas))
+    return num_nodes

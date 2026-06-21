@@ -7,7 +7,7 @@ from tfcost.pricing.aws.compute import EC2Pricer, ECSFargatePricer, EKSPricer, L
 from tfcost.pricing.aws.database import AuroraPricer, DynamoDBPricer, ElastiCachePricer, RDSPricer
 from tfcost.pricing.aws.network import (
     ALBPricer, CloudFrontPricer, EIPPricer,
-    NATGatewayPricer, Route53Pricer, VPNPricer,
+    NATGatewayPricer, Route53Pricer, VPNPricer, WAFPricer, WAFRuleGroupPricer,
 )
 from tfcost.pricing.aws.storage import EBSPricer, ECRPricer, EFSPricer, S3Pricer
 from tfcost.pricing.base import PriceResult, PricingProvider
@@ -28,6 +28,10 @@ _PRICERS: dict[str, PricingProvider] = {
     "aws_nat_gateway":                   NATGatewayPricer(),
     "aws_eip":                           EIPPricer(),
     "aws_cloudfront_distribution":       CloudFrontPricer(),
+    "aws_wafv2_web_acl":                 WAFPricer(),
+    "aws_wafv2_rule_group":              WAFRuleGroupPricer(),
+    "aws_waf_web_acl":                   WAFPricer(),
+    "aws_wafregional_web_acl":           WAFPricer(),
     "aws_vpn_connection":                VPNPricer(),
     "aws_route53_zone":                  Route53Pricer(),
     "aws_db_instance":                   RDSPricer(),
@@ -57,6 +61,9 @@ _PRICERS["aws_vpc_security_group_egress_rule"]  = _FreePricer()
 _PRICERS["aws_route53_record"] = _FreePricer()
 _PRICERS["aws_acm_certificate"] = _FreePricer()
 _PRICERS["aws_acm_certificate_validation"] = _FreePricer()
+_PRICERS["aws_wafv2_web_acl_association"] = _FreePricer()
+_PRICERS["aws_wafv2_ip_set"] = _FreePricer()
+_PRICERS["aws_wafv2_regex_pattern_set"] = _FreePricer()
 
 
 def price_resource(resource: Resource) -> PriceResult:

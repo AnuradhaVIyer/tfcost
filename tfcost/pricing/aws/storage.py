@@ -11,6 +11,11 @@ HOURS_PER_MONTH = Decimal("730")
 _S3_STORAGE_FIRST_50TB  = Decimal("0.023")   # per GB-month, first 50 TB
 _S3_REQUESTS_PUT_PER_K  = Decimal("0.005")   # per 1,000 PUT/COPY/POST/LIST
 _S3_REQUESTS_GET_PER_K  = Decimal("0.0004")  # per 1,000 GET/SELECT
+_S3_REGION_RATES: dict[str, dict[str, Decimal]] = {
+    "eu-central-1": {
+        "standard": Decimal("0.0245"),
+    },
+}
 
 # EBS (us-east-1)
 _EBS_GB_PRICE: dict[str, Decimal] = {
@@ -29,6 +34,13 @@ _EBS_IOPS_IO2_PER_IOPS = Decimal("0.065")
 _EFS_STANDARD_PER_GB   = Decimal("0.30")
 _EFS_IA_PER_GB         = Decimal("0.025")
 _EFS_THROUGHPUT_PER_MB = Decimal("6.00")
+_EFS_CROSS_AZ_TRANSFER_PER_GB = Decimal("0.02")
+_EFS_REGION_RATES: dict[str, dict[str, Decimal]] = {
+    "eu-central-1": {
+        "standard": Decimal("0.36"),
+        "ia": Decimal("0.0266"),
+    },
+}
 
 # ECR private repositories
 _ECR_STORAGE_PER_GB  = Decimal("0.10")   # per GB-month
@@ -48,40 +60,51 @@ class S3Pricer(PricingProvider):
             region=region,
         )
 
-        assumed_gb      = Decimal("100")
-        storage_monthly = assumed_gb * _S3_STORAGE_FIRST_50TB
+        storage_gb, estimate_source = _estimated_storage_gb(attrs)
+        storage_label_prefix = "estimated" if estimate_source else "assumed"
+        storage_price = _s3_rates(region)["standard"]
+        storage_monthly = storage_gb * storage_price
         result.line_items.append(LineItem(
-            label="S3 storage (assumed 100 GB, Standard)",
+            label=f"S3 storage ({storage_label_prefix} {storage_gb} GB, Standard)",
             unit="GB-mo",
-            quantity=assumed_gb,
-            unit_price=_S3_STORAGE_FIRST_50TB,
+            quantity=storage_gb,
+            unit_price=storage_price,
             monthly_cost=storage_monthly,
         ))
 
-        put_k       = Decimal("100")
-        get_k       = Decimal("1000")
-        result.line_items.append(LineItem(
-            label="PUT/COPY/POST/LIST requests (assumed 100K/month)",
-            unit="per 1K req",
-            quantity=put_k,
-            unit_price=_S3_REQUESTS_PUT_PER_K,
-            monthly_cost=put_k * _S3_REQUESTS_PUT_PER_K,
-        ))
-        result.line_items.append(LineItem(
-            label="GET/SELECT requests (assumed 1M/month)",
-            unit="per 1K req",
-            quantity=get_k,
-            unit_price=_S3_REQUESTS_GET_PER_K,
-            monthly_cost=get_k * _S3_REQUESTS_GET_PER_K,
-        ))
+        put_k, put_source = _estimated_request_k(attrs, ("put_requests_k", "s3_put_requests_k"))
+        get_k, get_source = _estimated_request_k(attrs, ("get_requests_k", "s3_get_requests_k"))
+        if put_k > 0:
+            result.line_items.append(LineItem(
+                label=f"PUT/COPY/POST/LIST requests (estimated {put_k}K/month)",
+                unit="per 1K req",
+                quantity=put_k,
+                unit_price=_S3_REQUESTS_PUT_PER_K,
+                monthly_cost=put_k * _S3_REQUESTS_PUT_PER_K,
+            ))
+        if get_k > 0:
+            result.line_items.append(LineItem(
+                label=f"GET/SELECT requests (estimated {get_k}K/month)",
+                unit="per 1K req",
+                quantity=get_k,
+                unit_price=_S3_REQUESTS_GET_PER_K,
+                monthly_cost=get_k * _S3_REQUESTS_GET_PER_K,
+            ))
 
         if attrs.get("versioning"):
             self._assumption(result, "S3 versioning enabled — storage cost may be significantly higher")
         if attrs.get("replication_configuration"):
             self._assumption(result, "S3 replication configured — destination bucket costs not included")
 
-        self._assumption(result, "S3 storage assumed at 100 GB (Standard class)")
-        self._assumption(result, "S3 PUT requests assumed 100K/month; GET assumed 1M/month")
+        if estimate_source:
+            self._assumption(result, f"S3 storage estimated from {estimate_source} (Standard class)")
+        else:
+            self._assumption(result, "S3 storage assumed at 100 GB (Standard class)")
+        if put_source or get_source:
+            request_sources = ", ".join(s for s in (put_source, get_source) if s)
+            self._assumption(result, f"S3 request usage estimated from {request_sources}")
+        else:
+            self._assumption(result, "S3 request costs not included unless put_requests_k/get_requests_k are provided")
         self._assumption(result, "S3 data transfer out not included — first 100 GB/month free, then $0.09/GB")
 
         result.monthly_cost = sum(i.monthly_cost for i in result.line_items)
@@ -170,30 +193,32 @@ class EFSPricer(PricingProvider):
             region=region,
         )
 
-        total_gb = Decimal("100")
+        total_gb, estimate_source = _estimated_storage_gb(attrs)
+        storage_label_prefix = "estimated" if estimate_source else "assumed"
+        rates = _efs_rates(region)
 
         if has_ia:
             standard_gb = total_gb * Decimal("0.8")
             ia_gb       = total_gb * Decimal("0.2")
             result.line_items.append(LineItem(
-                label=f"EFS Standard storage (assumed {standard_gb} GB)",
+                label=f"EFS Standard storage ({storage_label_prefix} {standard_gb} GB)",
                 unit="GB-mo", quantity=standard_gb,
-                unit_price=_EFS_STANDARD_PER_GB,
-                monthly_cost=standard_gb * _EFS_STANDARD_PER_GB,
+                unit_price=rates["standard"],
+                monthly_cost=standard_gb * rates["standard"],
             ))
             result.line_items.append(LineItem(
-                label=f"EFS Infrequent Access storage (assumed {ia_gb} GB)",
+                label=f"EFS Infrequent Access storage ({storage_label_prefix} {ia_gb} GB)",
                 unit="GB-mo", quantity=ia_gb,
-                unit_price=_EFS_IA_PER_GB,
-                monthly_cost=ia_gb * _EFS_IA_PER_GB,
+                unit_price=rates["ia"],
+                monthly_cost=ia_gb * rates["ia"],
             ))
             self._assumption(result, "Lifecycle policy detected — assumed 80% Standard / 20% IA split")
         else:
             result.line_items.append(LineItem(
-                label=f"EFS Standard storage (assumed {total_gb} GB)",
+                label=f"EFS Standard storage ({storage_label_prefix} {total_gb} GB)",
                 unit="GB-mo", quantity=total_gb,
-                unit_price=_EFS_STANDARD_PER_GB,
-                monthly_cost=total_gb * _EFS_STANDARD_PER_GB,
+                unit_price=rates["standard"],
+                monthly_cost=total_gb * rates["standard"],
             ))
 
         if throughput_mode == "provisioned" and provisioned_mbps > 0:
@@ -204,11 +229,36 @@ class EFSPricer(PricingProvider):
                 monthly_cost=provisioned_mbps * _EFS_THROUGHPUT_PER_MB,
             ))
 
-        self._assumption(result, "EFS storage assumed at 100 GB; actual billed on usage")
+        inter_az_gb, inter_az_source = _estimated_inter_az_transfer_gb(attrs)
+        if inter_az_gb > 0:
+            result.line_items.append(LineItem(
+                label=f"EFS cross-AZ data transfer (estimated {inter_az_gb} GB)",
+                unit="GB",
+                quantity=inter_az_gb,
+                unit_price=_EFS_CROSS_AZ_TRANSFER_PER_GB,
+                monthly_cost=inter_az_gb * _EFS_CROSS_AZ_TRANSFER_PER_GB,
+            ))
+            self._assumption(result, f"EFS cross-AZ transfer estimated from {inter_az_source}; no charge when clients use a mount target in the same AZ")
+
+        if estimate_source:
+            self._assumption(result, f"EFS storage estimated from {estimate_source}; actual billed on usage")
+        else:
+            self._assumption(result, "EFS storage assumed at 100 GB; actual billed on usage")
         result.monthly_cost = sum(i.monthly_cost for i in result.line_items)
         result.annual_cost  = result.monthly_cost * 12
         result.assumptions += resource.assumptions
         return result
+
+
+def _s3_rates(region: str) -> dict[str, Decimal]:
+    return _S3_REGION_RATES.get(region) or {"standard": _S3_STORAGE_FIRST_50TB}
+
+
+def _efs_rates(region: str) -> dict[str, Decimal]:
+    return _EFS_REGION_RATES.get(region) or {
+        "standard": _EFS_STANDARD_PER_GB,
+        "ia": _EFS_IA_PER_GB,
+    }
 
 
 class ECRPricer(PricingProvider):
@@ -267,3 +317,83 @@ def _repo_count(attrs: dict) -> Decimal:
     if isinstance(count, int):
         return Decimal(count)
     return Decimal("1")
+
+
+def _estimated_storage_gb(attrs: dict) -> tuple[Decimal, str | None]:
+    """Return a user-provided EFS estimate, or the default runtime usage assumption."""
+    direct_keys = (
+        "storage_gb",
+        "estimated_storage_gb",
+        "tfcost_storage_gb",
+        "efs_storage_gb",
+    )
+    for key in direct_keys:
+        value = attrs.get(key)
+        if value not in (None, ""):
+            return Decimal(str(value)), key
+
+    tag_keys = (
+        "tfcost:storage_gb",
+        "tfcost_storage_gb",
+        "tfcost:efs_storage_gb",
+        "estimated_storage_gb",
+        "efs_storage_gb",
+    )
+    for tag_container in ("tags", "tags_all"):
+        tags = attrs.get(tag_container)
+        if not isinstance(tags, dict):
+            continue
+        for key in tag_keys:
+            value = tags.get(key)
+            if value not in (None, ""):
+                return Decimal(str(value)), f"{tag_container}.{key}"
+
+    return Decimal("100"), None
+
+
+def _estimated_request_k(attrs: dict, direct_keys: tuple[str, ...]) -> tuple[Decimal, str | None]:
+    for key in direct_keys:
+        value = attrs.get(key)
+        if value not in (None, ""):
+            return Decimal(str(value)), key
+
+    tag_keys = tuple(f"tfcost:{key}" for key in direct_keys) + direct_keys
+    for tag_container in ("tags", "tags_all"):
+        tags = attrs.get(tag_container)
+        if not isinstance(tags, dict):
+            continue
+        for key in tag_keys:
+            value = tags.get(key)
+            if value not in (None, ""):
+                return Decimal(str(value)), f"{tag_container}.{key}"
+
+    return Decimal("0"), None
+
+
+def _estimated_inter_az_transfer_gb(attrs: dict) -> tuple[Decimal, str | None]:
+    direct_keys = (
+        "inter_az_transfer_gb",
+        "cross_az_transfer_gb",
+        "tfcost_inter_az_transfer_gb",
+    )
+    for key in direct_keys:
+        value = attrs.get(key)
+        if value not in (None, ""):
+            return Decimal(str(value)), key
+
+    tag_keys = (
+        "tfcost:inter_az_transfer_gb",
+        "tfcost:cross_az_transfer_gb",
+        "inter_az_transfer_gb",
+        "cross_az_transfer_gb",
+    )
+    for tag_container in ("tags", "tags_all"):
+        tags = attrs.get(tag_container)
+        if not isinstance(tags, dict):
+            continue
+        for key in tag_keys:
+            value = tags.get(key)
+            if value not in (None, ""):
+                return Decimal(str(value)), f"{tag_container}.{key}"
+
+    return Decimal("0"), None

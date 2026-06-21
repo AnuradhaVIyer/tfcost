@@ -41,3 +41,30 @@ def test_unsupported_resource_types_are_skipped() -> None:
 
     assert "aws_instance.web" in ids
     assert "random_password.master" not in ids
+
+
+def test_waf_resources_are_supported() -> None:
+    parsed = {
+        "resources": {
+            "aws_wafv2_web_acl.main": {
+                "type": "aws_wafv2_web_acl",
+                "name": "main",
+                "attrs": {"name": "main", "scope": "REGIONAL"},
+            },
+            "aws_wafv2_web_acl_association.alb": {
+                "type": "aws_wafv2_web_acl_association",
+                "name": "alb",
+                "attrs": {
+                    "resource_arn": "aws_lb.app.arn",
+                    "web_acl_arn": "aws_wafv2_web_acl.main.arn",
+                },
+            },
+        }
+    }
+    resources = build_resource_map(parsed)
+    ids = {resource.id for resource in resources}
+
+    assert ids == {
+        "aws_wafv2_web_acl.main",
+        "aws_wafv2_web_acl_association.alb",
+    }

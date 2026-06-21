@@ -157,7 +157,89 @@ HTML reports are written to:
 | `--pretty` | Pretty-print JSON output. |
 | `--no-savings` | Skip savings in detailed reports. |
 | `--env production` | Override detected environment label. |
+| `--usage-config path\to\tfcost.yml` | Load external runtime usage estimates. |
 | `--cloud aws` | Cloud provider. AWS is the current default. |
+
+## External Usage Estimates
+
+Some cloud costs depend on runtime usage that is not declared in Terraform, such as S3 stored GB, EFS stored GB, CloudFront traffic, WAF requests, NAT data processing, or cross-AZ traffic. Put those values in a tfcost usage config instead of hardcoding them in shared Terraform modules.
+
+By default, `analyse` looks for one of these files in the Terraform directory:
+
+```text
+tfcost.yml
+tfcost.yaml
+.tfcost.yml
+.tfcost.yaml
+```
+
+You can also pass a file explicitly:
+
+```cmd
+tfcost.exe analyse path\to\terraform --usage-config path\to\tfcost.yml
+```
+
+Example:
+
+```yaml
+usage:
+  default:
+    aws_s3_bucket:
+      storage_gb: 100
+    aws_efs_file_system:
+      storage_gb: 100
+
+  prod:
+    aws_s3_bucket:
+      storage_gb: 500
+      put_requests_k: 0
+      get_requests_k: 0
+    aws_efs_file_system:
+      storage_gb: 250
+      inter_az_transfer_gb: 50
+    aws_db_instance:
+      inter_az_transfer_gb: 200
+    aws_cloudfront_distribution:
+      data_transfer_gb: 1024
+      requests_m: 10
+    aws_nat_gateway:
+      data_processing_total_gb: 5
+    aws_wafv2_web_acl:
+      waf_rules: 0
+      waf_requests_m: 0
+
+  dev:
+    aws_s3_bucket:
+      storage_gb: 25
+    aws_cloudfront_distribution:
+      data_transfer_gb: 100
+      requests_m: 1
+    aws_nat_gateway:
+      data_processing_total_gb: 0
+```
+
+Use `--env prod` or rely on environment detection from tfvars/path names. If no environment is detected, `default` is used. Environment-specific values override `default`.
+
+Keys can be resource types, such as `aws_s3_bucket`, when every resource of that type should use the same estimate. For a one-off exception, use a full resource ID such as `aws_s3_bucket.assets`; resource IDs override resource-type values.
+
+For `aws_nat_gateway`, use `data_processing_total_gb` when the value is the total across all NAT Gateways. tfcost divides it across the NAT Gateway resources. You can still use `data_processing_gb` for a per-gateway value.
+
+## Runtime Usage Assumptions
+
+When Terraform does not contain a usage value and no usage config is provided, `tfcost` uses conservative defaults and shows them in `--detailed` assumptions.
+
+| Resource | Default assumption | Override key |
+| --- | --- | --- |
+| `aws_s3_bucket` | 100 GB Standard storage. PUT/GET request costs are not included by default. | `storage_gb`, `put_requests_k`, `get_requests_k` |
+| `aws_efs_file_system` | 100 GB Standard storage. Cross-AZ transfer is not included unless provided. | `storage_gb`, `standard_storage_gb`, `ia_storage_gb`, `inter_az_transfer_gb` |
+| `aws_nat_gateway` | 100 GB data processing per NAT Gateway, plus hourly NAT Gateway charge. | `data_processing_gb`, `data_processing_total_gb` |
+| `aws_cloudfront_distribution` | 1 TB data transfer out and 10M HTTP/S requests. | `data_transfer_gb`, `requests_m` |
+| `aws_wafv2_web_acl` | Web ACL fee only. Paid rule and request charges are not included unless provided. | `waf_rules`, `waf_requests_m` |
+| `aws_db_instance` | Terraform allocated storage is priced separately. Multi-AZ replication traffic is free; application cross-AZ traffic is not included unless provided. | `inter_az_transfer_gb` |
+| `aws_route53_zone` | Hosted zone fee only. DNS query costs are not included unless provided. | `route53_queries_m`, `dns_queries_m` |
+| EC2 root EBS | Root EBS is included only when `root_block_device` is present; ASG/root volumes scale with desired capacity/count when known. | Terraform `root_block_device` |
+
+Region-aware fallback rates are currently maintained for common resources in `us-east-1` and `eu-central-1`. If live AWS pricing cannot be fetched, `tfcost` uses those fallback tables and prints an assumption/warning when a region or SKU is missing.
 
 ## Other Commands
 

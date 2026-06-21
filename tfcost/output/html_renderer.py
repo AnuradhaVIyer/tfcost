@@ -24,6 +24,9 @@ _FREE_RESOURCE_TYPES: set[str] = {
     "aws_route53_record",
     "aws_acm_certificate",
     "aws_acm_certificate_validation",
+    "aws_wafv2_web_acl_association",
+    "aws_wafv2_ip_set",
+    "aws_wafv2_regex_pattern_set",
 }
 
 _SEVERITY_COLOUR = {
@@ -137,6 +140,43 @@ def _build_html(
     free_note = ""
     if unsupported_ids:
         free_note += f'<p class="note warn">⚠ {len(unsupported_ids)} resource(s) not yet priced: {", ".join(unsupported_ids)}</p>'
+
+    # ── Line item rows ─────────────────────────────────────────────────────
+    line_items_section = ""
+    if detailed:
+        line_item_rows = ""
+        for resource in resources:
+            result = results.get(resource.id)
+            if not result or result.unsupported or not result.line_items or result.monthly_cost == 0:
+                continue
+            first = True
+            for item in result.line_items:
+                line_item_rows += f"""
+            <tr>
+              <td class="resource-id">{_esc(resource.id) if first else ""}</td>
+              <td>{_esc(item.label)}</td>
+              <td class="num">{item.quantity:,.2f}</td>
+              <td class="dim">{_esc(item.unit)}</td>
+              <td class="num">${item.unit_price:,.6f}</td>
+              <td class="dim">{_esc(_line_item_source(item))}</td>
+              <td class="num">${item.monthly_cost:,.2f}</td>
+            </tr>"""
+                first = False
+
+        if line_item_rows:
+            line_items_section = f"""
+      <section>
+        <h2>Resource Line Items</h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr>
+              <th>Resource</th><th>Component</th><th>Qty</th>
+              <th>Unit</th><th>Unit Price</th><th>Source</th><th>Monthly</th>
+            </tr></thead>
+            <tbody>{line_item_rows}</tbody>
+          </table>
+        </div>
+      </section>"""
 
     # ── Savings rows ───────────────────────────────────────────────────────
     savings_section = ""
@@ -589,6 +629,7 @@ def _build_html(
     {free_note}
   </section>
 
+  {line_items_section}
   {savings_section}
   {findings_section}
   {compliance_section}
@@ -707,7 +748,15 @@ def _configuration_label(resource: Resource) -> str:
         return "1 repository, 10 GB assumed"
 
     if resource.type == "aws_s3_bucket":
-        return "100 GB Standard, request assumptions"
+        storage = _usage_value(attrs, "storage_gb", "100")
+        source = "estimated" if "storage_gb" in attrs else "assumed"
+        requests = []
+        if "put_requests_k" in attrs:
+            requests.append(f"{_clean_label(attrs.get('put_requests_k'))}K PUT")
+        if "get_requests_k" in attrs:
+            requests.append(f"{_clean_label(attrs.get('get_requests_k'))}K GET")
+        suffix = f", {', '.join(requests)}" if requests else ", requests not included"
+        return f"{storage} GB Standard {source}{suffix}"
 
     if resource.type == "aws_ebs_volume":
         size = _clean_label(attrs.get("size"))
@@ -717,7 +766,15 @@ def _configuration_label(resource: Resource) -> str:
         return f"{size} GB" if size else volume_type or "EBS volume"
 
     if resource.type == "aws_efs_file_system":
-        return "EFS file system"
+        storage = _usage_value(attrs, "storage_gb", "100")
+        source = "estimated" if "storage_gb" in attrs else "assumed"
+        return f"EFS Standard, {storage} GB {source}"
+
+    if resource.type in ("aws_elasticache_cluster", "aws_elasticache_replication_group"):
+        engine = _clean_label(attrs.get("engine")) or "cache"
+        node_type = _clean_label(attrs.get("node_type")) or "cache.t3.micro"
+        nodes = _elasticache_node_count(attrs)
+        return f"{engine} {node_type} x {nodes}"
 
     if resource.type == "aws_lambda_function":
         runtime = _clean_label(attrs.get("runtime"))
@@ -730,10 +787,35 @@ def _configuration_label(resource: Resource) -> str:
         return _clean_label(attrs.get("load_balancer_type")) or "load balancer"
 
     if resource.type == "aws_nat_gateway":
-        return "NAT gateway"
+        data_gb = _first_present(attrs, ("data_processing_gb", "nat_data_processing_gb", "tfcost_data_processing_gb"))
+        if data_gb is not None:
+            return f"NAT gateway, {data_gb} GB data processing"
+        return "NAT gateway, 100 GB data processing assumed"
 
     if resource.type == "aws_cloudfront_distribution":
-        return "CloudFront distribution"
+        transfer = _first_present(attrs, ("data_transfer_gb", "transfer_gb", "cloudfront_data_transfer_gb", "tfcost_data_transfer_gb"))
+        requests = _first_present(attrs, ("requests_m", "requests_millions", "cloudfront_requests_m", "tfcost_requests_m"))
+        transfer_label = f"{transfer} GB" if transfer is not None else "1 TB assumed"
+        requests_label = f"{requests}M requests" if requests is not None else "10M requests assumed"
+        return f"CloudFront, {transfer_label}, {requests_label}"
+
+    if resource.type in ("aws_wafv2_web_acl", "aws_waf_web_acl", "aws_wafregional_web_acl"):
+        paid_rules = _first_present(attrs, ("waf_rules", "paid_rules", "tfcost_waf_rules"))
+        requests = _first_present(attrs, ("waf_requests_m", "requests_m", "tfcost_waf_requests_m"))
+        if paid_rules is not None or requests is not None:
+            rules_label = f"{paid_rules or 0} paid rules"
+            requests_label = f"{requests or 0}M requests"
+            return f"web ACL, {rules_label}, {requests_label}"
+        rules = attrs.get("rule")
+        if isinstance(rules, (list, dict)):
+            return f"web ACL, {len(rules)} Terraform rules, paid rules not assumed"
+        return "web ACL, ACL fee only"
+
+    if resource.type == "aws_wafv2_rule_group":
+        rules = attrs.get("rule")
+        if isinstance(rules, (list, dict)):
+            return f"rule group, {len(rules)} rules"
+        return "rule group"
 
     return resource.type
 
@@ -747,6 +829,19 @@ def _clean_label(value: object) -> str | None:
     if not text or "${" in text or text.startswith("local.") or text.startswith("var."):
         return None
     return text
+
+
+def _usage_value(attrs: dict, key: str, default: str) -> str:
+    value = attrs.get(key)
+    return str(value) if value not in (None, "") else default
+
+
+def _first_present(attrs: dict, keys: tuple[str, ...]) -> str | None:
+    for key in keys:
+        value = attrs.get(key)
+        if value not in (None, ""):
+            return str(value)
+    return None
 
 
 def _first_label(value: object) -> str | None:
@@ -781,6 +876,18 @@ def _count_from_meta(attrs: dict) -> int | None:
         return int(count) if count is not None else None
     except (TypeError, ValueError):
         return None
+
+
+def _elasticache_node_count(attrs: dict) -> int:
+    try:
+        num_nodes = int(attrs.get("num_cache_nodes", 1) or 1)
+        num_groups = int(attrs.get("num_node_groups", 1) or 1)
+        replicas = int(attrs.get("replicas_per_node_group", 0) or 0)
+    except (TypeError, ValueError):
+        return 1
+    if num_groups > 1 or replicas > 0:
+        return max(1, num_groups * (1 + replicas))
+    return num_nodes
 
 
 # ── Server ─────────────────────────────────────────────────────────────────
@@ -827,3 +934,15 @@ def _esc(s: object) -> str:
             .replace("<", "&lt;")
             .replace(">", "&gt;")
             .replace('"', "&quot;"))
+
+
+def _line_item_source(item: object) -> str:
+    source = getattr(item, "pricing_source", "unknown")
+    region = getattr(item, "price_region", None)
+    note = getattr(item, "pricing_note", None)
+    parts = [source]
+    if region:
+        parts.append(region)
+    if note:
+        parts.append(note)
+    return " / ".join(parts)

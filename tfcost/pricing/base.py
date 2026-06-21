@@ -15,6 +15,9 @@ class LineItem:
     quantity: Decimal
     unit_price: Decimal
     monthly_cost: Decimal
+    pricing_source: str = "static-assumption"
+    price_region: str | None = None
+    pricing_note: str | None = None
 
 
 @dataclass
@@ -39,6 +42,7 @@ class PriceResult:
     region: str = "us-east-1"
     assumptions: list[str] = field(default_factory=list)
     unsupported: bool = False         # True if resource type not yet priced
+    pricing_failed: bool = False
 
 
 class PricingProvider(ABC):

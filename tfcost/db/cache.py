@@ -1,4 +1,4 @@
-"""SQLite-backed cache for MCP pricing responses."""
+"""SQLite-backed cache for cloud pricing responses."""
 
 import hashlib
 import json
@@ -28,8 +28,7 @@ def cache_get(
     filters: dict[str, Any],
 ) -> dict[str, Any] | None:
     """
-    Return cached payload if fresh. Returns stale value with warning if
-    MCP is unreachable (caller must pass allow_stale=True in that case).
+    Return cached payload if fresh.
     """
     key = _make_key(cloud, service, region, filters)
     now = datetime.now(timezone.utc)
@@ -50,7 +49,7 @@ def cache_get_stale(
     region: str,
     filters: dict[str, Any],
 ) -> dict[str, Any] | None:
-    """Return most recent cached value regardless of TTL (fallback on MCP failure)."""
+    """Return most recent cached value regardless of TTL."""
     key = _make_key(cloud, service, region, filters)
     with get_session() as session:
         row = session.scalar(select(PriceCache).where(PriceCache.cache_key == key))

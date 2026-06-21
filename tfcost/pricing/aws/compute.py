@@ -4,7 +4,7 @@ from decimal import Decimal
 from typing import Any
 
 from tfcost.parser.resource_map import Resource
-from tfcost.pricing.aws.mcp_client import get_ec2_price
+from tfcost.pricing.aws.pricing_api_client import get_ec2_price
 from tfcost.pricing.base import LineItem, PriceResult, PricingProvider
 
 HOURS_PER_MONTH = Decimal("730")
@@ -32,7 +32,7 @@ class EC2Pricer(PricingProvider):
         attrs         = resource.attributes
         instance_type = _clean(_first(attrs.get("instance_types")) or attrs.get("instance_type", "t3.micro")) or "t3.micro"
         os            = "Linux"
-        count         = int(_node_group_count(attrs) or attrs.get("count", 1) or 1)
+        count         = int(_resource_count(attrs) or 1)
         region        = resource.region
 
         result = PriceResult(
@@ -41,17 +41,32 @@ class EC2Pricer(PricingProvider):
             annual_cost=Decimal("0"),
             region=region,
         )
+
+        if resource.type == "aws_autoscaling_group" and not _has_asg_instance_pricing_inputs(attrs):
+            self._assumption(result, "Auto Scaling Group capacity detected but launch template instance details were not resolved; priced via aws_instance/launch template resources when present")
+            result.assumptions += resource.assumptions
+            return result
+
         self._assumption(result, "EC2 priced as Linux on-demand, running 730 hours/month")
 
         raw    = get_ec2_price(instance_type, os, region)
         hourly = Decimal(str(raw.get("pricePerUnit", "0")))
+        price_region = raw.get("priceRegion", region)
+        pricing_source = raw.get("pricingSource", "aws-pricing-api" if hourly > 0 else "static-fallback")
+        pricing_note = None
+        if price_region != region:
+            pricing_note = f"Requested {region}; priced with {price_region}"
+            self._assumption(result, f"EC2 price not fetched for region {region}; showing {price_region} pricing")
 
         if hourly == 0:
-            hourly = _EC2_FALLBACK.get(instance_type, Decimal("0.05"))
-            if instance_type not in _EC2_FALLBACK:
+            price_region = region
+            hourly = _ec2_fallback_price(instance_type, region)
+            pricing_source = "static-fallback"
+            if hourly is None:
+                hourly = Decimal("0.05")
                 self._assumption(result, f"EC2 '{instance_type}' not in fallback table — using $0.05/hr default")
             else:
-                self._assumption(result, f"EC2 price for {instance_type} not found via MCP — using fallback rate")
+                self._assumption(result, f"EC2 price for {instance_type} not found via AWS Pricing API — using fallback rate")
 
         instance_monthly = hourly * HOURS_PER_MONTH * count
         result.line_items.append(LineItem(
@@ -60,6 +75,9 @@ class EC2Pricer(PricingProvider):
             quantity=HOURS_PER_MONTH * count,
             unit_price=hourly,
             monthly_cost=instance_monthly,
+            pricing_source=pricing_source,
+            price_region=price_region,
+            pricing_note=pricing_note,
         ))
 
         if attrs.get("monitoring"):
@@ -69,7 +87,7 @@ class EC2Pricer(PricingProvider):
                 quantity=Decimal(count), unit_price=Decimal("3.50"), monthly_cost=mon_cost,
             ))
 
-        ebs_cost = _price_root_ebs(attrs, result)
+        ebs_cost = _price_root_ebs(attrs, count, price_region, pricing_source, pricing_note)
         if ebs_cost:
             result.line_items.append(ebs_cost)
         else:
@@ -197,7 +215,13 @@ class LambdaPricer(PricingProvider):
 
 # ── Helpers ────────────────────────────────────────────────────────────────
 
-def _price_root_ebs(attrs: dict[str, Any], result: PriceResult) -> LineItem | None:
+def _price_root_ebs(
+    attrs: dict[str, Any],
+    count: int,
+    region: str,
+    pricing_source: str = "static-fallback",
+    pricing_note: str | None = None,
+) -> LineItem | None:
     rbd = attrs.get("root_block_device")
     if not rbd:
         return None
@@ -205,10 +229,20 @@ def _price_root_ebs(attrs: dict[str, Any], result: PriceResult) -> LineItem | No
         rbd = rbd[0]
     vol_type     = _clean(rbd.get("volume_type", "gp3"))
     size_gb      = Decimal(str(rbd.get("volume_size", 8)))
-    price_per_gb = _EBS_GB_PRICE.get(vol_type, Decimal("0.08"))
+    price_per_gb = _ebs_gb_price(vol_type, region)
+    total_gb     = size_gb * count
+    label        = f"Root EBS ({vol_type}, {size_gb} GB)"
+    if count > 1:
+        label += f" × {count}"
     return LineItem(
-        label=f"Root EBS ({vol_type}, {size_gb} GB)", unit="GB-mo",
-        quantity=size_gb, unit_price=price_per_gb, monthly_cost=size_gb * price_per_gb,
+        label=label,
+        unit="GB-mo",
+        quantity=total_gb,
+        unit_price=price_per_gb,
+        monthly_cost=total_gb * price_per_gb,
+        pricing_source=pricing_source if pricing_source != "aws-pricing-api" else "static-fallback",
+        price_region=region,
+        pricing_note=pricing_note,
     )
 
 
@@ -225,6 +259,23 @@ def _node_group_count(attrs: dict[str, Any]) -> Any:
     return None
 
 
+def _resource_count(attrs: dict[str, Any]) -> Any:
+    return (
+        _node_group_count(attrs)
+        or attrs.get("desired_capacity")
+        or attrs.get("min_size")
+        or attrs.get("count")
+        or 1
+    )
+
+
+def _has_asg_instance_pricing_inputs(attrs: dict[str, Any]) -> bool:
+    return any(
+        attrs.get(key) not in (None, "", [])
+        for key in ("instance_type", "instance_types", "root_block_device")
+    )
+
+
 def _is_fargate_spot(attrs: dict[str, Any]) -> bool:
     strategy = attrs.get("capacity_provider_strategy", [])
     if isinstance(strategy, list):
@@ -233,6 +284,14 @@ def _is_fargate_spot(attrs: dict[str, Any]) -> bool:
             for s in strategy if isinstance(s, dict)
         )
     return False
+
+
+def _ec2_fallback_price(instance_type: str, region: str) -> Decimal | None:
+    return _EC2_REGION_FALLBACK.get(region, {}).get(instance_type) or _EC2_FALLBACK.get(instance_type)
+
+
+def _ebs_gb_price(volume_type: str, region: str) -> Decimal:
+    return _EBS_REGION_GB_PRICE.get(region, {}).get(volume_type) or _EBS_GB_PRICE.get(volume_type, Decimal("0.08"))
 
 
 # ── Fallback static price tables (us-east-1 on-demand Linux) ──────────────
@@ -290,9 +349,27 @@ _EC2_FALLBACK: dict[str, Decimal] = {
     "r6g.2xlarge": Decimal("0.403"), "r6g.4xlarge": Decimal("0.806"),
 }
 
+_EC2_REGION_FALLBACK: dict[str, dict[str, Decimal]] = {
+    "il-central-1": {
+        "t4g.medium": Decimal("0.0386"),
+    },
+    "eu-central-1": {
+        "t4g.medium": Decimal("0.0384"),
+    },
+}
+
 _EBS_GB_PRICE: dict[str, Decimal] = {
     "gp2": Decimal("0.10"), "gp3": Decimal("0.08"),
     "io1": Decimal("0.125"), "io2": Decimal("0.125"),
     "st1": Decimal("0.045"), "sc1": Decimal("0.015"),
     "standard": Decimal("0.05"),
+}
+
+_EBS_REGION_GB_PRICE: dict[str, dict[str, Decimal]] = {
+    "il-central-1": {
+        "gp3": Decimal("0.1056"),
+    },
+    "eu-central-1": {
+        "gp3": Decimal("0.0952"),
+    },
 }

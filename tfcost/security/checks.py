@@ -185,7 +185,9 @@ def _check_no_retention(resource: Resource, attr: str | None, _by_type: dict) ->
 # ── Helpers ────────────────────────────────────────────────────────────────
 
 def _load_rules() -> list[dict[str, Any]]:
-    rules_text = resources.files("tfcost.security").joinpath("rules.yaml").read_text()
+    rules_text = resources.files("tfcost.security").joinpath("rules.yaml").read_text(
+        encoding="utf-8",
+    )
     return yaml.safe_load(rules_text)["rules"]
 
 

@@ -98,7 +98,7 @@ def _nat_vpc_endpoint(resource: Resource, result: PriceResult | None, _by_type: 
         services.append("S3")
     if has_dynamo:
         services.append("DynamoDB")
-    saving = Decimal("45")  # rough estimate: 100 GB × $0.045
+    saving = Decimal("4.50")  # rough estimate: 100 GB × $0.045 in us-east-1
     return Suggestion(
         resource_id=resource.id,
         category="architecture",
@@ -106,7 +106,8 @@ def _nat_vpc_endpoint(resource: Resource, result: PriceResult | None, _by_type: 
         title=f"Add VPC Endpoints for {', '.join(services)} to bypass NAT Gateway",
         description=(
             f"Traffic to {', '.join(services)} is currently routed through your NAT Gateway "
-            f"at $0.045/GB. VPC Gateway Endpoints are free and eliminate this charge entirely. "
+            f"and is charged as NAT Gateway data processing. VPC Gateway Endpoints are free "
+            f"and eliminate this charge for supported services. "
             f"Add aws_vpc_endpoint resources for com.amazonaws.<region>.s3 and/or dynamodb."
         ),
         estimated_saving=saving,
@@ -119,15 +120,17 @@ def _cloudfront_for_s3(resource: Resource, result: PriceResult | None, _by_type:
     has_cf = bool(_by_type.get("aws_cloudfront_distribution"))
     if has_cf:
         return None
-    saving = Decimal("8.15")  # 100 GB: S3 egress $9 vs CF $0.85
+    saving = Decimal("0.50")  # rough US/EU first-tier difference for 100 GB after free tier
     return Suggestion(
         resource_id=resource.id,
         category="architecture",
         priority="MEDIUM",
         title="Add CloudFront in front of S3 to reduce egress costs",
         description=(
-            "S3 direct egress costs $0.09/GB. CloudFront egress starts at $0.0085/GB — "
-            "~90% cheaper. Add an aws_cloudfront_distribution with this bucket as origin."
+            "S3 direct internet egress is commonly around $0.09/GB after the free tier. "
+            "CloudFront US/Europe first-tier data transfer is around $0.085/GB, and may "
+            "also improve caching and latency. Add an aws_cloudfront_distribution with "
+            "this bucket as origin when that fits the workload."
         ),
         estimated_saving=saving,
     )
@@ -233,7 +236,8 @@ def _single_nat_multiple_az(
         description=(
             "One NAT Gateway means all outbound traffic routes through a single AZ. "
             "If that AZ has an outage, private subnets lose internet access. "
-            "For production, add one NAT Gateway per AZ (~$32/mo each)."
+            "For production, add one NAT Gateway per AZ; monthly cost depends on region "
+            "and data processed."
         ),
         estimated_saving=None,
     )

@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+import boto3
 from rich.console import Console
 
 from tfcost.db.cache import cache_get, cache_get_stale, cache_set
@@ -19,6 +20,8 @@ _EC2_BASE_FILTERS = [
 ]
 
 _GRAVITON_PREFIXES = ("t4g.", "m6g.", "m7g.", "c6g.", "c7g.", "r6g.", "r7g.", "x2g.")
+_MCP_FAILURE_REASON: str | None = None
+_WARNED_NO_PRICING_DATA: set[tuple[str, str]] = set()
 
 
 def _mcp_command(region: str) -> tuple[list[str], dict[str, str]]:
@@ -137,6 +140,8 @@ def query_aws_pricing(
     filters: dict[str, Any],
     region: str = "us-east-1",
 ) -> dict[str, Any]:
+    global _MCP_FAILURE_REASON
+
     cached = cache_get("aws", service, region, filters)
     if cached is not None:
         return cached
@@ -161,21 +166,76 @@ def query_aws_pricing(
         "max_results":    5,
     }
 
+    if _MCP_FAILURE_REASON is None:
+        try:
+            raw    = _call_tool("get_pricing", arguments, region)
+            price  = _extract_hourly_price(raw)
+            result = {"pricePerUnit": str(price)} if price is not None else {}
+            cache_set("aws", service, region, filters, result)
+            return result
+        except Exception as e:
+            _MCP_FAILURE_REASON = str(e)
+            console.print(
+                f"[yellow]⚠ AWS Pricing MCP unavailable ({_MCP_FAILURE_REASON}). "
+                "Trying AWS Pricing API directly.[/yellow]"
+            )
+
     try:
-        raw    = _call_tool("get_pricing", arguments, region)
-        price  = _extract_hourly_price(raw)
+        raw = _query_pricing_api(service, mcp_filters, region)
+        price = _extract_hourly_price(raw)
         result = {"pricePerUnit": str(price)} if price is not None else {}
         cache_set("aws", service, region, filters, result)
         return result
-    except Exception as e:
-        console.print(f"[yellow]⚠ AWS Pricing MCP unavailable ({e}). Using cached data.[/yellow]")
+    except Exception:
+        pass
 
     stale = cache_get_stale("aws", service, region, filters)
     if stale:
         return stale
 
-    console.print(f"[red]✗ No pricing data for {service}/{region}. Using fallback rates.[/red]")
+    warning_key = (service, region)
+    if warning_key not in _WARNED_NO_PRICING_DATA:
+        _WARNED_NO_PRICING_DATA.add(warning_key)
+        console.print(
+            f"[yellow]⚠ No cached pricing data for {service}/{region}. "
+            "Using static fallback rates.[/yellow]"
+        )
     return {}
+
+
+def _query_pricing_api(
+    service: str,
+    pricing_filters: list[dict[str, str]],
+    region: str,
+) -> dict[str, Any]:
+    client = boto3.client("pricing", region_name=_pricing_api_region(region))
+    filters = list(pricing_filters)
+    if not any(f["Field"] == "regionCode" for f in filters):
+        filters.append({"Field": "regionCode", "Type": "TERM_MATCH", "Value": region})
+
+    response = client.get_products(
+        ServiceCode=service,
+        Filters=[
+            {
+                "Field": item["Field"],
+                "Type": "TERM_MATCH" if item.get("Type") == "EQUALS" else item.get("Type", "TERM_MATCH"),
+                "Value": item["Value"],
+            }
+            for item in filters
+        ],
+        MaxResults=5,
+    )
+    return {"priceList": response.get("PriceList", [])}
+
+
+def _pricing_api_region(region: str) -> str:
+    if region.startswith(("eu-", "me-", "af-")):
+        return "eu-central-1"
+    if region.startswith("ap-"):
+        return "ap-southeast-1"
+    if region.startswith("cn-"):
+        return "cn-northwest-1"
+    return "us-east-1"
 
 
 def get_ec2_price(instance_type: str, os_name: str, region: str) -> dict[str, Any]:
@@ -194,7 +254,7 @@ def get_ec2_price(instance_type: str, os_name: str, region: str) -> dict[str, An
 def get_rds_price(instance_class: str, engine: str, multi_az: bool, region: str) -> dict[str, Any]:
     return query_aws_pricing(
         service="AmazonRDS",
-        filters={"instanceClass": instance_class, "databaseEngine": engine,
+        filters={"instanceType": instance_class, "databaseEngine": engine,
                  "deploymentOption": "Multi-AZ" if multi_az else "Single-AZ"},
         region=region,
     )

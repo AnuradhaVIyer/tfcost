@@ -69,6 +69,7 @@ def _serialise_result(
         "type":          resource.type,
         "region":        result.region,
         "supported":     not result.unsupported,
+        "pricing_failed": result.pricing_failed,
         "pricing_model": result.pricing_model,
         "monthly_usd":   float(result.monthly_cost),
         "annual_usd":    float(result.annual_cost),
@@ -79,6 +80,9 @@ def _serialise_result(
                 "quantity":    float(item.quantity),
                 "unit_price":  float(item.unit_price),
                 "monthly_usd": float(item.monthly_cost),
+                "pricing_source": item.pricing_source,
+                "price_region": item.price_region,
+                "pricing_note": item.pricing_note,
             }
             for item in result.line_items
         ],
